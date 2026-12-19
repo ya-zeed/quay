@@ -3,9 +3,9 @@ import YAML from 'yaml';
 import { ClipboardPaste, Eye, EyeOff, Link2, Lock, LockOpen, Maximize2, Minimize2, Play, Plus, Rocket, RotateCw, Square, Trash2, X } from 'lucide-react';
 import { KINDS } from '../../shared/templates.js';
 import { looksSecret } from '../../shared/compose.js';
-import { STATUS_TEXT, STATUS_TONE, findProblems, isUp, statusOf } from '../../shared/runtime.js';
+import { STATUS_TEXT, STATUS_TONE, activityFor, findPortConflicts, findProblems, isUp, statusOf } from '../../shared/runtime.js';
 import { useStore } from '../store.js';
-import { bytes, percent, since } from '../format.js';
+import { bytes, clockTime, percent, since } from '../format.js';
 import KindIcon from './KindIcon.jsx';
 import LogsPanel from './LogsPanel.jsx';
 
@@ -57,6 +57,10 @@ function Overview({ svc }) {
   const up = isUp(status);
   const problems = useMemo(() => findProblems(stack, matched).filter((p) => p.service === svc.id), [stack, matched, svc.id]);
   const usedBy = stack.services.filter((s) => s.dependsOn.some((d) => d.service === svc.id));
+  const containers = useStore((s) => s.runtime.containers);
+  const events = useStore((s) => s.runtime.events);
+  const conflicts = useMemo(() => (up ? [] : findPortConflicts(stack, containers, matched).filter((x) => x.service === svc.id)), [up, stack, containers, matched, svc.id]);
+  const activity = useMemo(() => activityFor(stack, matched, events, svc.id).slice(0, 12), [stack, matched, events, svc.id]);
 
   return (
     <div className="pane">
@@ -95,10 +99,15 @@ function Overview({ svc }) {
         ) : null}
       </section>
 
-      {problems.length ? (
+      {problems.length || conflicts.length ? (
         <section className="findings">
           {problems.map((p, i) => (
             <p key={i} className={`finding finding-${p.level}`}>{p.message}</p>
+          ))}
+          {conflicts.map((x, i) => (
+            <p key={`c${i}`} className="finding finding-warn">
+              Host port {x.port} is held by <span className="mono">{x.container}</span>. This service cannot start until that container stops or you change the port in Settings.
+            </p>
           ))}
         </section>
       ) : null}
@@ -112,9 +121,24 @@ function Overview({ svc }) {
             {up ? (<><dt>CPU</dt><dd>{percent(c.cpu)}</dd></>) : null}
             {up ? (<><dt>Memory</dt><dd>{bytes(c.mem)}{c.memLimit ? ` of ${bytes(c.memLimit)}` : ''}</dd></>) : null}
             <dt>Restarts</dt><dd>{c.restartCount}</dd>
-            {c.health ? (<><dt>Health check</dt><dd>{c.health}</dd></>) : null}
+            {up && c.health ? (<><dt>Health check</dt><dd>{c.health}</dd></>) : null}
             {c.project ? (<><dt>Compose project</dt><dd className="mono">{c.project}</dd></>) : null}
           </dl>
+        </section>
+      ) : null}
+
+      {activity.length ? (
+        <section>
+          <h3>Recent activity</h3>
+          <ol className="activity">
+            {activity.map((a, i) => (
+              <li key={i} className={`tone-${a.tone}`}>
+                <i className="lamp" />
+                <span>{a.text}</span>
+                <time>{clockTime(a.at)}</time>
+              </li>
+            ))}
+          </ol>
         </section>
       ) : null}
 

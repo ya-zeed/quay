@@ -1,6 +1,9 @@
-import { useMemo, useState } from 'react';
-import { Check, CircleAlert, Copy, Download, Info, TriangleAlert } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { strToU8, zipSync } from 'fflate';
+import { Check, CircleAlert, Copy, Download, Info, Package, TriangleAlert } from 'lucide-react';
 import { buildCompose } from '../../shared/compose.js';
+import { buildHandoff } from '../../shared/handoff.js';
+import { api } from '../api.js';
 import { useStore } from '../store.js';
 import { copyText, download } from '../format.js';
 import Dialog from './Dialog.jsx';
@@ -37,15 +40,40 @@ export default function ExportDialog() {
   const production = options.mode === 'production';
 
   const built = useMemo(() => buildCompose(stack, options), [stack, options]);
+  const notes = useMemo(() => buildHandoff(stack, options, built), [stack, options, built]);
   const files = [
     { key: 'compose', name: 'docker-compose.yml', text: built.yaml, kind: 'yaml' },
     ...(built.env ? [
       { key: 'example', name: '.env.example', text: built.envExample, kind: 'env' },
       { key: 'env', name: '.env', text: built.env, kind: 'env' },
     ] : []),
+    { key: 'notes', name: 'DEPLOY.md', text: notes, kind: 'text' },
   ];
+
+  // Ask Docker Compose itself whether it accepts the file, a moment after the last change.
+  const [check, setCheck] = useState({ state: 'checking' });
+  useEffect(() => {
+    let stale = false;
+    setCheck({ state: 'checking' });
+    const timer = setTimeout(() => {
+      api.validate(built.yaml, built.env)
+        .then((r) => { if (!stale) setCheck(!r.available ? { state: 'unavailable' } : { state: r.ok ? 'ok' : 'bad', output: r.output }); })
+        .catch(() => { if (!stale) setCheck({ state: 'unavailable' }); });
+    }, 500);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [built.yaml, built.env]);
+
+  const downloadBundle = () => {
+    const entries = { 'docker-compose.yml': strToU8(built.yaml), 'DEPLOY.md': strToU8(notes) };
+    if (built.envExample) entries['.env.example'] = strToU8(built.envExample);
+    const folder = `${stack.name || 'stack'}-${options.mode}`;
+    download(`${folder}.zip`, zipSync({ [folder]: entries }), 'application/zip');
+  };
   const current = files.find((f) => f.key === file) || files[0];
-  const html = useMemo(() => highlight(current.text, current.kind), [current.text, current.kind]);
+  const html = useMemo(() => (current.kind === 'text' ? esc(current.text) : highlight(current.text, current.kind)), [current.text, current.kind]);
   const counts = { error: 0, warn: 0, info: 0 };
   built.issues.forEach((i) => { counts[i.level] += 1; });
   const set = (patch) => setOptions((o) => ({ ...o, ...patch }));
@@ -95,6 +123,18 @@ export default function ExportDialog() {
             </span>
           </h3>
           <ul className="issues">
+            <li className={`issue issue-${check.state === 'ok' ? 'ok' : check.state === 'bad' ? 'error' : 'info'}`}>
+              {check.state === 'ok' ? <Check size={15} /> : check.state === 'bad' ? <CircleAlert size={15} /> : <Info size={15} />}
+              <div>
+                <span>
+                  {check.state === 'checking' ? 'Asking Docker Compose to read the file…' : null}
+                  {check.state === 'ok' ? 'Docker Compose reads this file without errors.' : null}
+                  {check.state === 'bad' ? 'Docker Compose rejects this file:' : null}
+                  {check.state === 'unavailable' ? 'Could not run docker compose on this machine, so the file was not checked by Docker.' : null}
+                </span>
+                {check.output ? <pre className="check-output">{check.output}</pre> : null}
+              </div>
+            </li>
             {built.issues.map((issue, i) => {
               const Icon = ICON[issue.level];
               return (
@@ -107,7 +147,7 @@ export default function ExportDialog() {
                 </li>
               );
             })}
-            {!built.issues.length ? <li className="issue issue-ok"><Check size={15} /><div><span>Every check passed.</span></div></li> : null}
+            {!built.issues.length ? <li className="issue issue-ok"><Check size={15} /><div><span>Nothing else to fix.</span></div></li> : null}
           </ul>
         </div>
 
@@ -119,9 +159,11 @@ export default function ExportDialog() {
               ))}
             </div>
             <button type="button" className="btn" onClick={onCopy}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? 'Copied' : 'Copy'}</button>
-            <button type="button" className="btn btn-primary" onClick={() => download(current.name, current.text)}><Download size={14} />Download {current.name}</button>
+            <button type="button" className="btn" onClick={() => download(current.name, current.text)}><Download size={14} />Download file</button>
+            <button type="button" className="btn btn-primary" onClick={downloadBundle} title="A zip with docker-compose.yml, .env.example and DEPLOY.md. The .env with real secrets is left out."><Package size={14} />Download handoff bundle</button>
           </div>
           {current.key === 'env' ? <p className="file-note">Contains the real secret values from this canvas. Send it to production through a private channel, never in the repository.</p> : null}
+          {current.key === 'notes' ? <p className="file-note">Step-by-step notes for whoever deploys this: what to prepare, how to start it, how to check it. Included in the handoff bundle.</p> : null}
           {current.key === 'example' ? <p className="file-note">Lists every secret the stack needs, with the values left blank. Safe to commit.</p> : null}
           <pre className="code" tabIndex={0}><code dangerouslySetInnerHTML={{ __html: html }} /></pre>
         </div>

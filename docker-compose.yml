@@ -1,0 +1,23 @@
+# Runs Quay itself. Start with: docker compose up -d --build
+# Then open http://localhost:4477 on this machine.
+name: quay
+
+services:
+  quay:
+    build: .
+    image: quay-canvas:local
+    restart: unless-stopped
+    ports:
+      # Published on this machine only: whoever can reach Quay controls Docker.
+      - 127.0.0.1:4477:4477
+    volumes:
+      # Lets Quay talk to the Docker Engine of the host.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # The saved canvas.
+      - quay-data:/data
+      # To deploy services that build from source or mount relative folders, also mount
+      # your project folder at the same path it has on the host, for example:
+      # - /home/you/projects/my-stack:/home/you/projects/my-stack
+
+volumes:
+  quay-data: {}

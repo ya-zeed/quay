@@ -73,6 +73,7 @@ a { color: var(--line); }
 .btn-danger:hover:not(:disabled) { background: #ff8690; border-color: #ff8690; }
 .btn-danger-quiet { background: transparent; color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
 .btn-icon { width: 34px; padding: 0; justify-content: center; }
+.btn-icon.is-on { color: var(--crane); border-color: color-mix(in srgb, var(--crane) 50%, var(--rail)); }
 .btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .btn-group { display: inline-flex; }
 .btn-group .btn:first-child { border-radius: var(--radius) 0 0 var(--radius); }
@@ -231,6 +232,12 @@ select.input { padding-right: 4px; }
 .problem-error svg { color: var(--bad); }
 .problem-warn svg { color: var(--wait); }
 
+.activity-btn { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 1px solid var(--rail); border-radius: 13px; background: transparent; color: var(--ink-2); }
+.activity-btn:hover { background: var(--hull); color: var(--ink); }
+.problem time { margin-left: auto; padding-left: 12px; font-family: var(--font-mono); font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+.problem .lamp { margin-top: 6px; }
+.problems-empty { padding: 12px; }
+
 /* ---- inspector ---- */
 .inspector { display: flex; flex-direction: column; width: 480px; max-width: 100vw; min-height: 0; background: var(--hull); border-left: 1px solid var(--rail-soft); }
 .inspector.is-wide { width: min(900px, 62vw); }
@@ -268,6 +275,10 @@ select.input { padding-right: 4px; }
 .finding-error { --tone: var(--bad); }
 .finding-warn { --tone: var(--wait); }
 .finding-ok { --tone: var(--ok); }
+.activity { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; }
+.activity li { display: flex; align-items: center; gap: 10px; padding: 4px 0; font-size: 13px; }
+.activity li span { flex: 1; }
+.activity time { font-family: var(--font-mono); font-size: 12px; color: var(--ink-3); }
 .facts { display: grid; grid-template-columns: 130px 1fr; gap: 6px 12px; font-size: 13px; }
 .facts dt { color: var(--ink-3); }
 .facts dd { min-width: 0; overflow-wrap: anywhere; }
@@ -346,12 +357,13 @@ select.input { padding-right: 4px; }
 .issue-ok svg { color: var(--ok); }
 .issue div { min-width: 0; }
 .issue span { color: var(--ink-2); }
+.check-output { margin: 6px 0 0; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 12px; line-height: 1.5; color: var(--ink-2); background: var(--water-deep); border-radius: 6px; }
 .issue-svc { margin-right: 8px; padding: 0; border: 0; background: none; color: var(--ink); font-weight: 600; text-decoration: underline; text-decoration-color: var(--rail); text-underline-offset: 3px; }
 .issue-svc:hover { text-decoration-color: var(--crane); }
 .export-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 14px 16px 16px; gap: 10px; background: var(--water); }
-.file-bar { display: flex; align-items: center; gap: 8px; }
+.file-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .file-tabs { flex: 1; display: flex; gap: 2px; min-width: 0; }
-.file-tabs button { height: 32px; padding: 0 11px; border: 1px solid transparent; border-radius: var(--radius); background: transparent; color: var(--ink-3); }
+.file-tabs button { height: 32px; padding: 0 11px; white-space: nowrap; border: 1px solid transparent; border-radius: var(--radius); background: transparent; color: var(--ink-3); }
 .file-tabs button:hover { color: var(--ink); }
 .file-tabs button.is-on { background: var(--hull); border-color: var(--rail); color: var(--ink); }
 .file-note { font-size: 13px; color: var(--ink-2); padding: 8px 10px; border-left: 3px solid var(--crane); background: color-mix(in srgb, var(--crane) 8%, transparent); border-radius: 4px; }
@@ -372,7 +384,8 @@ select.input { padding-right: 4px; }
 
 /* ---- toast, boot ---- */
 .toast { position: fixed; left: 50%; bottom: 52px; transform: translateX(-50%); z-index: 100; max-width: min(560px, calc(100vw - 32px)); padding: 10px 14px; border-radius: 8px; background: var(--hull-up); border: 1px solid var(--rail); box-shadow: var(--shadow); }
-.toast-bad { border-color: var(--bad); }
+.toast-bad { border-color: var(--bad); border-left: 4px solid var(--bad); }
+.toast-ok { border-color: var(--ok); border-left: 4px solid var(--ok); }
 .boot { height: 100%; display: grid; place-content: center; justify-items: center; gap: 12px; text-align: center; color: var(--ink-2); padding: 24px; }
 .boot h1 { font-family: var(--font-display); color: var(--ink); font-size: 24px; }
 

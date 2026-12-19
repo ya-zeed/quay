@@ -136,3 +136,42 @@ test('cards only attach to containers of their own stack', async () => {
   stack.services.find((s) => s.id === 'postgres').boundContainer = 'mulem-postgres';
   assert.equal(matchContainers(stack, containers).postgres.id, 'a');
 });
+
+test('deploy notes list images, secrets, host folders and start order', async () => {
+  const { buildHandoff } = await import('../shared/handoff.js');
+  const options = { mode: 'production', externalizeSecrets: true, registryImages: true, logRotation: true };
+  const stack = starterStack();
+  const built = buildCompose(stack, options);
+  const notes = buildHandoff(stack, options, built);
+  assert.match(notes, /`postgres:16-alpine` \(postgres\)/);
+  assert.match(notes, /`POSTGRES_PASSWORD`, used by postgres, api-1, api-2, nanomdm/);
+  assert.match(notes, /`\.\/mosquitto\/mosquitto\.conf` → `\/mosquitto\/config\/mosquitto\.conf` in mqtt \(read-only\)/);
+  assert.match(notes, /`8080:80` \(web\)/);
+  assert.ok(!/5432:5432/.test(notes));
+  assert.match(notes, /postgres → redis → mqtt → api-1/);
+  assert.match(notes, /- `postgres-data`/);
+  assert.ok(!notes.includes('change-me'));
+});
+
+test('finds host ports held by other containers and describes docker events', async () => {
+  const { findPortConflicts, activityFor, matchContainers } = await import('../shared/runtime.js');
+  const stack = starterStack();
+  const containers = [
+    { id: 'x', name: 'mulem-postgres', state: 'running', project: 'mulem-api', service: 'postgres', ports: [{ host: '5432', container: '5432', protocol: 'tcp' }] },
+    { id: 'y', name: 'my-stack-redis-1', state: 'running', project: 'my-stack', service: 'redis', ports: [{ host: '6379', container: '6379', protocol: 'tcp' }] },
+  ];
+  const matched = matchContainers(stack, containers);
+  const conflicts = findPortConflicts(stack, containers, matched);
+  assert.deepEqual(conflicts, [{ service: 'postgres', port: '5432', container: 'mulem-postgres' }]);
+
+  const events = [
+    { at: 1, action: 'start', detail: '', containerId: 'y', project: 'my-stack', service: 'redis', exitCode: null },
+    { at: 2, action: 'die', detail: '', containerId: 'gone', project: 'my-stack', service: 'api-1', exitCode: 137 },
+    { at: 3, action: 'die', detail: '', containerId: 'x', project: 'mulem-api', service: 'postgres', exitCode: 1 },
+    { at: 4, action: 'health_status', detail: 'unhealthy', containerId: 'y', project: 'my-stack', service: 'redis', exitCode: null },
+  ];
+  const all = activityFor(stack, matched, events);
+  assert.deepEqual(all.map((e) => `${e.service}: ${e.text}`), ['redis: Health check started failing', 'api-1: Exited with code 137', 'redis: Started']);
+  assert.equal(all[1].tone, 'bad');
+  assert.equal(activityFor(stack, matched, events, 'api-1').length, 1);
+});

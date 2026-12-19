@@ -16,6 +16,7 @@ export const api = {
   runtime: () => request('/api/runtime'),
   action: (containerId, action) => request(`/api/containers/${containerId}/${action}`, { method: 'POST' }),
   importDocker: () => request('/api/import/docker'),
+  validate: (yaml, env) => request('/api/validate', { method: 'POST', body: JSON.stringify({ yaml, env }) }),
   // Streams the output of `docker compose up -d`; resolves with the exit code.
   async deploy(stack, services, onChunk) {
     const res = await fetch('/api/deploy', {

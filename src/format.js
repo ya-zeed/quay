@@ -19,8 +19,8 @@ export function since(iso) {
   return `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
 }
 
-export function download(filename, text) {
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+export function download(filename, content, type = 'text/plain') {
+  const url = URL.createObjectURL(new Blob([content], { type }));
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
@@ -45,4 +45,8 @@ export async function copyText(text) {
     ta.remove();
     return ok;
   }
+}
+
+export function clockTime(ms) {
+  return new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 }

@@ -18,8 +18,8 @@ export default function Canvas() {
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
   const [selectedEdge, setSelectedEdge] = useState(null);
   const lastLayout = useRef(-1);
-  const [fitTick, setFitTick] = useState(0);
-  const fittedTick = useRef(0);
+  const fitVersion = useStore((s) => s.fitVersion);
+  const fitted = useRef(-1);
   const initialized = useNodesInitialized();
   const flow = useReactFlow();
 
@@ -34,20 +34,19 @@ export default function Canvas() {
         return { ...(old || {}), id: s.id, type: 'service', position: { ...s.position }, data: {}, deletable: false };
       }),
     );
-    if (force) setFitTick((t) => t + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [idsKey, layoutVersion]);
 
   // Fit the view once the cards have been measured, after a load, an import or a tidy-up.
   useEffect(() => {
-    if (!initialized || fitTick === fittedTick.current) return undefined;
+    if (!initialized || fitVersion === fitted.current) return undefined;
     const frame = requestAnimationFrame(() => {
-      fittedTick.current = fitTick;
+      fitted.current = fitVersion;
       flow.fitView({ padding: 0.14, maxZoom: 1, duration: 250 });
     });
     return () => cancelAnimationFrame(frame);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialized, fitTick]);
+  }, [initialized, fitVersion]);
 
   // Opening the inspector narrows the canvas; slide the selected service back into view.
   useEffect(() => {

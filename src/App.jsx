@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react';
-import { CircleAlert, Download, FileDown, LayoutGrid, Play, Plus, Rocket, Square, TriangleAlert } from 'lucide-react';
+import { Bell, BellOff, CircleAlert, History, Download, FileDown, LayoutGrid, Play, Plus, Redo2, Rocket, Square, TriangleAlert, Undo2 } from 'lucide-react';
 import { KINDS } from '../shared/templates.js';
-import { findProblems, isUp, statusOf } from '../shared/runtime.js';
+import { activityFor, findProblems, isUp, statusOf } from '../shared/runtime.js';
 import { useStore } from './store.js';
+import { clockTime } from './format.js';
 import Canvas from './components/Canvas.jsx';
 import Inspector from './components/Inspector.jsx';
 import ExportDialog from './components/ExportDialog.jsx';
@@ -66,6 +67,12 @@ function TopBar() {
   const openDialog = useStore((s) => s.openDialog);
   const arrange = useStore((s) => s.arrange);
   const actAll = useStore((s) => s.actAll);
+  const undo = useStore((s) => s.undo);
+  const redo = useStore((s) => s.redo);
+  const canUndo = useStore((s) => s.canUndo);
+  const canRedo = useStore((s) => s.canRedo);
+  const desktopAlerts = useStore((s) => s.desktopAlerts);
+  const toggleDesktopAlerts = useStore((s) => s.toggleDesktopAlerts);
   const [draft, setDraft] = useState(name);
   useEffect(() => setDraft(name), [name]);
   const commitName = () => {
@@ -93,6 +100,10 @@ function TopBar() {
         <AddMenu />
         <button type="button" className="btn" onClick={() => openDialog({ type: 'import' })}><FileDown size={15} />Import</button>
         <button type="button" className="btn btn-quiet" title="Line the services up by what depends on what" onClick={arrange}><LayoutGrid size={15} /><span className="hide-narrow">Tidy up</span></button>
+        <div className="btn-group">
+          <button type="button" className="btn btn-icon" disabled={!canUndo} onClick={undo} title="Undo the last change" aria-label="Undo the last change"><Undo2 size={15} /></button>
+          <button type="button" className="btn btn-icon" disabled={!canRedo} onClick={redo} title="Redo" aria-label="Redo"><Redo2 size={15} /></button>
+        </div>
       </div>
 
       <span className="spacer" />
@@ -101,6 +112,16 @@ function TopBar() {
         <i className="lamp" />
         {!runtimeLoaded ? 'Looking for Docker…' : docker.connected ? `Docker ${docker.version}` : 'Docker is not running'}
       </span>
+      <button
+        type="button"
+        className={`btn btn-icon${desktopAlerts ? ' is-on' : ''}`}
+        aria-pressed={desktopAlerts}
+        onClick={toggleDesktopAlerts}
+        title={desktopAlerts ? 'Desktop alerts are on. Click to turn them off.' : 'Get a desktop notification when a service crashes'}
+        aria-label="Desktop alerts for crashes"
+      >
+        {desktopAlerts ? <Bell size={15} /> : <BellOff size={15} />}
+      </button>
       <div className="btn-group">
         <button type="button" className="btn btn-icon" disabled={!docker.connected} onClick={() => actAll('start')} title="Start every stopped service" aria-label="Start every stopped service"><Play size={14} /></button>
         <button type="button" className="btn btn-icon" disabled={!docker.connected} onClick={() => actAll('stop')} title="Stop every running service" aria-label="Stop every running service"><Square size={14} /></button>
@@ -116,9 +137,11 @@ function StatusBar() {
   const matched = useStore((s) => s.matched);
   const docker = useStore((s) => s.runtime.docker);
   const select = useStore((s) => s.select);
-  const [open, setOpen] = useState(false);
-  const ref = useOutsideClose(open, () => setOpen(false));
+  const events = useStore((s) => s.runtime.events);
+  const [open, setOpen] = useState(false); // false | 'problems' | 'activity'
+  const ref = useOutsideClose(Boolean(open), () => setOpen(false));
   const problems = useMemo(() => findProblems(stack, matched), [stack, matched]);
+  const activity = useMemo(() => activityFor(stack, matched, events).slice(0, 60), [stack, matched, events]);
   const total = stack.services.length;
   const up = stack.services.filter((s) => isUp(statusOf(matched[s.id]))).length;
   const deployed = stack.services.filter((s) => matched[s.id]).length;
@@ -136,13 +159,29 @@ function StatusBar() {
     <footer className={`statusbar tone-${tone}`} ref={ref}>
       <i className="lamp" />
       <span className="statusbar-text">{summary}</span>
+      {docker.connected ? (
+        <button type="button" className="activity-btn" aria-expanded={open === 'activity'} onClick={() => setOpen((o) => (o === 'activity' ? false : 'activity'))}>
+          <History size={14} />Activity
+        </button>
+      ) : null}
       {problems.length ? (
-        <button type="button" className="problems-btn" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <button type="button" className="problems-btn" aria-expanded={open === 'problems'} onClick={() => setOpen((o) => (o === 'problems' ? false : 'problems'))}>
           {errors ? <CircleAlert size={14} /> : <TriangleAlert size={14} />}
           {problems.length} problem{problems.length === 1 ? '' : 's'}
         </button>
       ) : null}
-      {open && problems.length ? (
+      {open === 'activity' ? (
+        <div className="problems" role="dialog" aria-label="Activity in the last hour">
+          {activity.length ? activity.map((a, i) => (
+            <button type="button" key={i} className={`problem tone-${a.tone}`} onClick={() => { select(a.service, 'overview'); setOpen(false); }}>
+              <i className="lamp" />
+              <span><b className="mono">{a.service}</b>{a.text}</span>
+              <time>{clockTime(a.at)}</time>
+            </button>
+          )) : <p className="empty problems-empty">Nothing has started, stopped or changed health in the last hour.</p>}
+        </div>
+      ) : null}
+      {open === 'problems' && problems.length ? (
         <div className="problems" role="dialog" aria-label="Problems">
           {problems.map((p, i) => (
             <button type="button" key={i} className={`problem problem-${p.level}`} onClick={() => { select(p.service, p.level === 'error' ? 'logs' : 'overview'); setOpen(false); }}>
@@ -226,11 +265,32 @@ export default function App() {
   useEffect(() => {
     if (!ready) return undefined;
     poll();
+    // Stats refresh on a timer; state changes arrive at once through the event stream.
     const timer = setInterval(() => {
-      if (!document.hidden) poll();
+      if (!document.hidden || useStore.getState().desktopAlerts) poll();
     }, 2500);
-    return () => clearInterval(timer);
+    const stream = new EventSource('/api/stream');
+    stream.onmessage = () => poll();
+    return () => {
+      clearInterval(timer);
+      stream.close();
+    };
   }, [ready, poll]);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'z') return;
+      const el = e.target;
+      if (el instanceof HTMLElement && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
+      if (document.querySelector('dialog[open]')) return;
+      e.preventDefault();
+      const { undo, redo } = useStore.getState();
+      if (e.shiftKey) redo();
+      else undo();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   if (loadError) {
     return (

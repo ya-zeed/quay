@@ -1,13 +1,44 @@
 import { create } from 'zustand';
 import { autoLayout } from '../shared/compose.js';
-import { matchContainers, statusOf, isUp } from '../shared/runtime.js';
+import { STATUS_TONE, matchContainers, statusOf, isUp } from '../shared/runtime.js';
 import { createService, uniqueId } from '../shared/templates.js';
 import { api } from './api.js';
 
 let saveTimer = null;
 let toastTimer = null;
+const ALERTS_KEY = 'quay.desktopAlerts';
+const HISTORY_LIMIT = 80;
+
+const canNotify = () => typeof Notification !== 'undefined';
+const readAlertsPref = () => {
+  try {
+    return localStorage.getItem(ALERTS_KEY) === 'on' && canNotify() && Notification.permission === 'granted';
+  } catch {
+    return false;
+  }
+};
+
+// Compares each service's state with the previous poll and words what changed.
+function describeChanges(stack, prev, next, matched, pending) {
+  const out = [];
+  for (const svc of stack.services) {
+    const before = prev[svc.id];
+    const now = next[svc.id];
+    if (!before || before === now || pending[svc.id]) continue;
+    const c = matched[svc.id];
+    if (now === 'failed') out.push({ tone: 'bad', text: c?.oomKilled ? `${svc.id} was killed for running out of memory` : `${svc.id} crashed with exit code ${c?.exitCode}` });
+    else if (now === 'restarting') out.push({ tone: 'bad', text: `${svc.id} is stuck in a restart loop` });
+    else if (now === 'unhealthy') out.push({ tone: 'bad', text: `${svc.id} is failing its health check` });
+    else if (now === 'exited' && isUp(before)) out.push({ tone: 'info', text: `${svc.id} stopped` });
+    else if (now === 'missing' && isUp(before)) out.push({ tone: 'info', text: `${svc.id}'s container was removed` });
+    else if ((now === 'healthy' || now === 'running') && STATUS_TONE[before] === 'bad') out.push({ tone: 'ok', text: `${svc.id} is ${now === 'healthy' ? 'healthy' : 'running'} again` });
+  }
+  return out;
+}
 
 export const useStore = create((set, get) => {
+  const history = { past: [], future: [] };
+
   const scheduleSave = () => {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(async () => {
@@ -20,19 +51,43 @@ export const useStore = create((set, get) => {
     }, 500);
   };
 
+  const remember = () => {
+    history.past.push(get().stack);
+    if (history.past.length > HISTORY_LIMIT) history.past.shift();
+    history.future = [];
+  };
+
   const mutate = (fn, extra = {}) => {
+    remember();
     set((s) => {
       const stack = structuredClone(s.stack);
       fn(stack);
-      return { stack, matched: matchContainers(stack, s.runtime.containers), saveState: 'saving', isStarter: false, ...extra };
+      return { stack, matched: matchContainers(stack, s.runtime.containers), saveState: 'saving', isStarter: false, canUndo: true, canRedo: false, ...extra };
     });
+    scheduleSave();
+  };
+
+  // Moves one step through history; `from` is the pile to take from, `to` the pile to add to.
+  const travel = (from, to) => {
+    if (!from.length) return;
+    const stack = from.pop();
+    to.push(get().stack);
+    set((s) => ({
+      stack,
+      matched: matchContainers(stack, s.runtime.containers),
+      selectedId: stack.services.some((x) => x.id === s.selectedId) ? s.selectedId : null,
+      layoutVersion: s.layoutVersion + 1,
+      saveState: 'saving',
+      canUndo: history.past.length > 0,
+      canRedo: history.future.length > 0,
+    }));
     scheduleSave();
   };
 
   const notify = (message, tone = 'info') => {
     clearTimeout(toastTimer);
     set({ toast: { message, tone, at: Date.now() } });
-    toastTimer = setTimeout(() => set({ toast: null }), tone === 'bad' ? 7000 : 3500);
+    toastTimer = setTimeout(() => set({ toast: null }), tone === 'bad' ? 8000 : 3500);
   };
 
   return {
@@ -40,44 +95,94 @@ export const useStore = create((set, get) => {
     isStarter: false,
     loadError: null,
     saveState: 'saved',
-    runtime: { docker: { connected: false, error: '' }, containers: [] },
+    runtime: { docker: { connected: false, error: '' }, containers: [], events: [], host: {} },
     runtimeLoaded: false,
     matched: {},
+    statuses: {},
     cpuHistory: {},
     selectedId: null,
     tab: 'overview',
     dialog: null, // { type: 'export' | 'import' | 'deploy', ... }
     toast: null, // { message, tone, at }
     pending: {}, // serviceId -> 'start' | 'stop' | 'restart'
-    layoutVersion: 0,
+    layoutVersion: 0, // bump to re-place the cards from the stack's positions
+    fitVersion: 0, // bump to zoom the canvas to fit everything
+    canUndo: false,
+    canRedo: false,
+    desktopAlerts: readAlertsPref(),
 
     notify,
 
     async load() {
       try {
         const { stack, isStarter } = await api.loadStack();
-        set({ stack, isStarter, loadError: null, matched: matchContainers(stack, get().runtime.containers), layoutVersion: get().layoutVersion + 1 });
+        set((s) => ({ stack, isStarter, loadError: null, matched: matchContainers(stack, s.runtime.containers), layoutVersion: s.layoutVersion + 1, fitVersion: s.fitVersion + 1 }));
       } catch (err) {
         set({ loadError: err.message });
       }
     },
 
     async poll() {
+      let runtime;
       try {
-        const runtime = await api.runtime();
-        set((s) => {
-          const matched = matchContainers(s.stack, runtime.containers);
-          const cpuHistory = {};
-          for (const [id, c] of Object.entries(matched)) {
-            const prev = s.cpuHistory[id] || [];
-            cpuHistory[id] = [...prev, c.state === 'running' ? c.cpu ?? 0 : 0].slice(-40);
-          }
-          return { runtime, matched, cpuHistory, runtimeLoaded: true };
-        });
+        runtime = await api.runtime();
       } catch (err) {
-        set({ runtime: { docker: { connected: false, error: err.message }, containers: [] }, matched: {}, runtimeLoaded: true });
+        set({ runtime: { docker: { connected: false, error: err.message }, containers: [], events: [], host: {} }, matched: {}, statuses: {}, runtimeLoaded: true });
+        return;
+      }
+      const s = get();
+      if (!s.stack) return;
+      const matched = matchContainers(s.stack, runtime.containers);
+      const statuses = {};
+      const cpuHistory = {};
+      for (const svc of s.stack.services) statuses[svc.id] = statusOf(matched[svc.id]);
+      for (const [id, c] of Object.entries(matched)) {
+        cpuHistory[id] = [...(s.cpuHistory[id] || []), c.state === 'running' ? c.cpu ?? 0 : 0].slice(-40);
+      }
+      // Only compare when Docker was reachable on both polls; otherwise everything "changes".
+      const comparable = s.runtimeLoaded && s.runtime.docker.connected && runtime.docker.connected;
+      const changes = comparable ? describeChanges(s.stack, s.statuses, statuses, matched, s.pending) : [];
+      set({ runtime, matched, statuses: runtime.docker.connected ? statuses : {}, cpuHistory, runtimeLoaded: true });
+
+      if (changes.length) {
+        const worst = changes.find((c) => c.tone === 'bad') || changes[0];
+        const more = changes.length - 1;
+        notify(more ? `${worst.text}, and ${more} more change${more === 1 ? '' : 's'}` : worst.text, worst.tone);
+        const bad = changes.filter((c) => c.tone === 'bad');
+        if (bad.length && get().desktopAlerts && canNotify() && Notification.permission === 'granted') {
+          try {
+            new Notification(`Quay: ${s.stack.name || 'stack'}`, { body: bad.map((c) => c.text).join('\n'), tag: 'quay-alert' });
+          } catch {
+            /* notifications are best effort */
+          }
+        }
       }
     },
+
+    // Returns a message when alerts could not be switched on.
+    async toggleDesktopAlerts() {
+      if (get().desktopAlerts) {
+        localStorage.setItem(ALERTS_KEY, 'off');
+        set({ desktopAlerts: false });
+        notify('Desktop alerts are off.');
+        return;
+      }
+      if (!canNotify()) {
+        notify('This browser cannot show desktop notifications.', 'bad');
+        return;
+      }
+      const permission = Notification.permission === 'default' ? await Notification.requestPermission() : Notification.permission;
+      if (permission !== 'granted') {
+        notify('Notifications are blocked for this page. Allow them in the browser settings, then try again.', 'bad');
+        return;
+      }
+      localStorage.setItem(ALERTS_KEY, 'on');
+      set({ desktopAlerts: true });
+      notify('Desktop alerts are on. You will hear about crashes even when this tab is in the background.', 'ok');
+    },
+
+    undo: () => travel(history.past, history.future),
+    redo: () => travel(history.future, history.past),
 
     select: (id, tab) => set((s) => ({ selectedId: id, tab: tab || (id === s.selectedId ? s.tab : 'overview') })),
     setTab: (tab) => set({ tab }),
@@ -91,10 +196,13 @@ export const useStore = create((set, get) => {
       if (svc) fn(svc);
     }),
 
-    moveService: (id, position) => mutate((stack) => {
-      const svc = stack.services.find((s) => s.id === id);
-      if (svc) svc.position = position;
-    }),
+    moveService: (id, position) => {
+      const current = get().stack.services.find((s) => s.id === id);
+      if (!current || (current.position.x === position.x && current.position.y === position.y)) return;
+      mutate((stack) => {
+        stack.services.find((s) => s.id === id).position = position;
+      });
+    },
 
     addService(kind, position) {
       const taken = get().stack.services.map((s) => s.id);
@@ -104,10 +212,13 @@ export const useStore = create((set, get) => {
       return svc.id;
     },
 
-    removeService: (id) => mutate((stack) => {
-      stack.services = stack.services.filter((s) => s.id !== id);
-      for (const s of stack.services) s.dependsOn = s.dependsOn.filter((d) => d.service !== id);
-    }, { selectedId: null }),
+    removeService: (id) => {
+      mutate((stack) => {
+        stack.services = stack.services.filter((s) => s.id !== id);
+        for (const s of stack.services) s.dependsOn = s.dependsOn.filter((d) => d.service !== id);
+      }, { selectedId: null });
+      notify(`Removed ${id}. Press ${/Mac/i.test(navigator.platform) ? '⌘Z' : 'Ctrl+Z'} to bring it back.`);
+    },
 
     // Returns an error message, or null when the rename went through.
     renameService(id, rawNext) {
@@ -125,7 +236,7 @@ export const useStore = create((set, get) => {
           s.command = swap(s.command);
           if (s.healthcheck) s.healthcheck.test = swap(s.healthcheck.test);
         }
-      }, { selectedId: next, layoutVersion: get().layoutVersion + 1 });
+      }, { selectedId: next });
       return null;
     },
 
@@ -144,9 +255,9 @@ export const useStore = create((set, get) => {
         notify(`${dependency} already depends on ${consumer}. Linking back would make a loop.`, 'bad');
         return;
       }
+      if (byId.get(consumer)?.dependsOn.some((d) => d.service === dependency)) return;
       mutate((st) => {
-        const svc = st.services.find((s) => s.id === consumer);
-        if (svc && !svc.dependsOn.some((d) => d.service === dependency)) svc.dependsOn.push({ service: dependency, condition: 'auto' });
+        st.services.find((s) => s.id === consumer).dependsOn.push({ service: dependency, condition: 'auto' });
       });
     },
 
@@ -155,10 +266,22 @@ export const useStore = create((set, get) => {
       if (svc) svc.dependsOn = svc.dependsOn.filter((d) => d.service !== dependency);
     }),
 
-    arrange: () => mutate((stack) => { autoLayout(stack.services); }, { layoutVersion: get().layoutVersion + 1 }),
+    arrange: () => mutate((stack) => { autoLayout(stack.services); }, { layoutVersion: get().layoutVersion + 1, fitVersion: get().fitVersion + 1 }),
 
     replaceStack(stack) {
-      set({ stack, selectedId: null, isStarter: false, saveState: 'saving', matched: matchContainers(stack, get().runtime.containers), layoutVersion: get().layoutVersion + 1 });
+      remember();
+      set((s) => ({
+        stack,
+        selectedId: null,
+        isStarter: false,
+        saveState: 'saving',
+        matched: matchContainers(stack, s.runtime.containers),
+        statuses: {},
+        layoutVersion: s.layoutVersion + 1,
+        fitVersion: s.fitVersion + 1,
+        canUndo: true,
+        canRedo: false,
+      }));
       scheduleSave();
     },
 
@@ -176,7 +299,7 @@ export const useStore = create((set, get) => {
       for (const s of incoming) s.dependsOn.forEach((d) => { d.service = rename.get(d.service) || d.service; });
       const bottom = current.length ? Math.max(...current.map((s) => s.position.y)) + 220 : 0;
       autoLayout(incoming, { x: 0, y: bottom });
-      mutate((stack) => { stack.services.push(...incoming); }, { layoutVersion: get().layoutVersion + 1 });
+      mutate((stack) => { stack.services.push(...incoming); }, { layoutVersion: get().layoutVersion + 1, fitVersion: get().fitVersion + 1 });
     },
 
     async act(serviceId, action) {

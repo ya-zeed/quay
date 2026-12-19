@@ -59,6 +59,7 @@ async function tryConnect() {
       // that do not identify themselves like the Docker CLI, so send the same User-Agent.
       client = new Docker({ ...target, headers: { 'User-Agent': `Docker-Client/${version.Version} (quay)` } });
       info = { connected: true, socket: target.socketPath || `${target.host}:${target.port}`, dockerHost, version: version.Version, error: null };
+      watchEvents(client);
       return;
     } catch {
       /* try the next endpoint */
@@ -86,8 +87,83 @@ export const dockerInfo = () => info;
 function markDisconnected(err) {
   if (['ECONNREFUSED', 'ENOENT', 'ECONNRESET', 'EPIPE'].includes(err?.code)) {
     client = null;
+    eventStream?.destroy();
+    eventStream = null;
     info = { connected: false, socket: null, dockerHost: null, version: null, error: 'Lost the connection to Docker. Reconnecting when the engine is back.' };
   }
+}
+
+// ---- events -------------------------------------------------------------------------------
+// Docker reports every container start, exit and health change. Quay keeps the recent ones
+// as an activity log and uses each one as a cue to refresh the canvas straight away.
+
+const KEPT_ACTIONS = new Set(['create', 'start', 'die', 'oom', 'restart', 'destroy', 'pause', 'unpause', 'health_status']);
+const activity = [];
+const changeListeners = new Set();
+let eventStream = null;
+
+function recordEvent(e) {
+  const raw = String(e.Action || e.status || '');
+  const [action, detail = ''] = raw.split(':').map((part) => part.trim());
+  if (!KEPT_ACTIONS.has(action)) return;
+  const attrs = e.Actor?.Attributes || {};
+  activity.push({
+    at: e.timeNano ? Math.round(e.timeNano / 1e6) : (e.time || 0) * 1000,
+    action,
+    detail,
+    containerId: e.Actor?.ID || e.id || '',
+    name: attrs.name || '',
+    project: attrs['com.docker.compose.project'] || '',
+    service: attrs['com.docker.compose.service'] || '',
+    exitCode: attrs.exitCode != null ? Number(attrs.exitCode) : null,
+  });
+  if (activity.length > 400) activity.splice(0, activity.length - 400);
+  cache = { at: 0, value: null };
+  for (const fn of changeListeners) fn();
+}
+
+let startingWatch = false;
+
+async function watchEvents(docker) {
+  // One stream at a time: two would record every event twice.
+  if (eventStream || startingWatch) return;
+  startingWatch = true;
+  activity.length = 0;
+  try {
+    const since = Math.floor(Date.now() / 1000) - 3600;
+    const stream = await docker.getEvents({ since, filters: JSON.stringify({ type: ['container'] }) });
+    eventStream = stream;
+    let buffer = '';
+    stream.on('data', (chunk) => {
+      buffer += chunk.toString('utf8');
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        try {
+          recordEvent(JSON.parse(line));
+        } catch {
+          /* skip a malformed event */
+        }
+      }
+    });
+    const done = () => {
+      if (eventStream === stream) eventStream = null;
+    };
+    stream.on('end', done);
+    stream.on('close', done);
+    stream.on('error', done);
+  } catch {
+    eventStream = null;
+  } finally {
+    startingWatch = false;
+  }
+}
+
+/** Calls `fn` whenever a container changes state. Returns a function that unsubscribes. */
+export function onDockerChange(fn) {
+  changeListeners.add(fn);
+  return () => changeListeners.delete(fn);
 }
 
 // ---- live state ---------------------------------------------------------------------------
@@ -173,17 +249,18 @@ async function describe(docker, summary) {
 export async function getRuntime() {
   if (cache.value && Date.now() - cache.at < 1500) return cache.value;
   const docker = await getDocker();
-  if (!docker) return { docker: info, containers: [] };
+  if (!docker) return { docker: info, containers: [], events: [] };
   try {
+    if (!eventStream) watchEvents(docker);
     const list = await docker.listContainers({ all: true });
     const containers = (await Promise.all(list.map((s) => describe(docker, s).catch(() => null)))).filter(Boolean);
     const alive = new Set(containers.map((c) => c.id));
     for (const id of prevCpu.keys()) if (!alive.has(id)) prevCpu.delete(id);
-    cache = { at: Date.now(), value: { docker: info, containers } };
+    cache = { at: Date.now(), value: { docker: info, containers, events: activity.slice(-250) } };
     return cache.value;
   } catch (err) {
     markDisconnected(err);
-    return { docker: { ...info, error: info.error || err.message }, containers: [] };
+    return { docker: { ...info, error: info.error || err.message }, containers: [], events: [] };
   }
 }
 

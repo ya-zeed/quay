@@ -2,19 +2,23 @@
 // It listens on 127.0.0.1 only, because anyone who can reach it can control Docker.
 import express from 'express';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildCompose } from '../shared/compose.js';
 import { starterStack } from '../shared/templates.js';
-import { containerAction, dockerInfo, followLogs, getDocker, getRuntime, importFromDocker } from './docker.js';
+import { containerAction, dockerInfo, followLogs, getDocker, getRuntime, importFromDocker, onDockerChange } from './docker.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dataDir = process.env.QUAY_DATA_DIR || path.join(root, 'data');
 const stackFile = path.join(dataDir, 'stack.json');
 const deployDir = path.join(dataDir, 'deploy');
 const PORT = Number(process.env.PORT || 4477);
-const HOST = '127.0.0.1';
+// Inside a container the port must be bound on every interface; the compose file that runs
+// Quay publishes it on the host's 127.0.0.1 only.
+const HOST = process.env.QUAY_HOST || '127.0.0.1';
+const IN_DOCKER = Boolean(process.env.QUAY_IN_DOCKER);
 
 fs.mkdirSync(dataDir, { recursive: true });
 
@@ -77,8 +81,71 @@ app.put('/api/stack', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+app.get('/api/health', (_req, res) => res.json({ ok: true }));
+
 app.get('/api/runtime', wrap(async (_req, res) => {
-  res.json(await getRuntime());
+  res.json({ ...(await getRuntime()), host: { inDocker: IN_DOCKER } });
+}));
+
+// Tells the page the moment a container changes state, so it does not wait for the next poll.
+app.get('/api/stream', (req, res) => {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+  res.write(': connected\n\n');
+  let timer = null;
+  const off = onDockerChange(() => {
+    clearTimeout(timer);
+    timer = setTimeout(() => res.write('data: changed\n\n'), 150);
+  });
+  const beat = setInterval(() => res.write(': beat\n\n'), 20000);
+  req.on('close', () => {
+    off();
+    clearTimeout(timer);
+    clearInterval(beat);
+  });
+});
+
+function runCommand(command, args, options = {}) {
+  return new Promise((resolve) => {
+    let output = '';
+    let child;
+    try {
+      child = spawn(command, args, options);
+    } catch (err) {
+      resolve({ available: false, code: 127, output: err.message });
+      return;
+    }
+    const timer = setTimeout(() => child.kill(), options.timeout || 20000);
+    child.stdout.on('data', (d) => { output += d; });
+    child.stderr.on('data', (d) => { output += d; });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      resolve({ available: false, code: 127, output: err.message });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ available: true, code, output });
+    });
+  });
+}
+
+// Lets Docker Compose itself read the generated file, the same way production will.
+app.post('/api/validate', wrap(async (req, res) => {
+  const { yaml, env } = req.body || {};
+  if (typeof yaml !== 'string' || !yaml.trim()) {
+    res.status(400).json({ error: 'Nothing to check.' });
+    return;
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'quay-check-'));
+  try {
+    const file = path.join(dir, 'docker-compose.yml');
+    fs.writeFileSync(file, yaml);
+    fs.writeFileSync(path.join(dir, '.env'), typeof env === 'string' ? env : '');
+    const result = await runCommand('docker', ['compose', '-f', file, '--project-directory', dir, 'config', '-q'], { cwd: dir, timeout: 20000 });
+    const output = result.output.split(dir).join('.').replace(/time="[^"]*" level=warning msg="((?:[^"\\]|\\.)*)"/g, (_m, msg) => msg.replace(/\\"/g, '"')).trim();
+    res.json({ available: result.available, ok: result.available && result.code === 0, output });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }));
 
 app.post('/api/containers/:id/:action', wrap(async (req, res) => {

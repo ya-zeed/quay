@@ -75,7 +75,10 @@ function makeResolver(stack, secrets, issues) {
         return whole;
       }
       const external = secrets.names.get(`${target.id}\0${key}`);
-      if (external) return `\${${external}}`;
+      if (external) {
+        secrets.values.get(external)?.usedBy.push(svc.id);
+        return `\${${external}}`;
+      }
       if (depth > 8) {
         issues.push({ level: 'error', service: svc.id, message: `${whole} refers back to itself.` });
         return whole;
@@ -258,7 +261,8 @@ export function buildCompose(stack, options = {}) {
   });
   const order = { error: 0, warn: 1, info: 2 };
   unique.sort((a, b) => order[a.level] - order[b.level]);
-  return { yaml, env, envExample, issues: unique };
+  const secretList = [...secrets.values].map(([name, info]) => ({ name, usedBy: [...new Set(info.usedBy)] }));
+  return { yaml, env, envExample, issues: unique, secrets: secretList, composed: top };
 }
 
 /** Checks worth fixing before the file goes to a production team. */

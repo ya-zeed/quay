@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Rocket } from 'lucide-react';
 import { buildCompose } from '../../shared/compose.js';
+import { findPortConflicts } from '../../shared/runtime.js';
 import { api } from '../api.js';
 import { useStore } from '../store.js';
 import Dialog from './Dialog.jsx';
@@ -26,6 +27,13 @@ export default function DeployDialog({ services }) {
   const needsFolder = targets.some((s) => s.source.type === 'build' || s.volumes.some((v) => v.type === 'bind' && /^\.{1,2}(\/|$)/.test(v.source || '')));
   const nameOk = /^[a-z0-9][a-z0-9_-]*$/.test(stack.name || '');
   const recreated = targets.filter((s) => matched[s.id]).length;
+  const containers = useStore((s) => s.runtime.containers);
+  const inDocker = useStore((s) => Boolean(s.runtime.host?.inDocker));
+  const conflicts = useMemo(
+    () => findPortConflicts(stack, containers, matched).filter((x) => targets.some((t) => t.id === x.service)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [stack, containers, matched, services],
+  );
 
   useEffect(() => {
     if (pre.current) pre.current.scrollTop = pre.current.scrollHeight;
@@ -70,6 +78,16 @@ export default function DeployDialog({ services }) {
             the project <span className="mono">{stack.name || '(unnamed)'}</span>. Images are pulled or built as needed.
           </p>
           {recreated ? <p className="finding finding-warn">{recreated} of these already {recreated === 1 ? 'has a container' : 'have containers'}. Compose recreates a container when its settings changed, which restarts it. Named volumes are kept.</p> : null}
+          {conflicts.map((x, i) => (
+            <p key={`p${i}`} className="finding finding-warn">
+              <span className="mono">{x.service}</span> wants host port {x.port}, which <span className="mono">{x.container}</span> is using. Docker will refuse to start it. Stop that container or change the port first.
+            </p>
+          ))}
+          {inDocker && needsFolder ? (
+            <p className="finding finding-warn">
+              Quay is running inside a container, so it only sees folders that are mounted into it. To build from source or mount relative folders, mount your project folder into the Quay container at the same path it has on the host.
+            </p>
+          ) : null}
           {!docker.connected ? <p className="finding finding-error">{docker.error || 'Docker is not running.'}</p> : null}
           {!nameOk ? <p className="finding finding-error">Give the stack a name made of lowercase letters, digits, dashes or underscores.</p> : null}
           {errors.map((e, i) => <p key={i} className="finding finding-error"><span className="mono">{e.service}</span> {e.message}</p>)}

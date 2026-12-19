@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownToLine, Eraser, Search } from 'lucide-react';
+import { ArrowDownToLine, Download, Eraser, Search } from 'lucide-react';
 import { useStore } from '../store.js';
+import { download } from '../format.js';
 
 const MAX_LINES = 3000;
 const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
@@ -98,6 +99,15 @@ export default function LogsPanel({ serviceId, container }) {
         </span>
         <button type="button" className={`icon-btn${follow ? ' is-on' : ''}`} aria-pressed={follow} title={follow ? 'Following new lines. Click to stop.' : 'Follow new lines'} onClick={() => setFollow((f) => !f)}>
           <ArrowDownToLine size={14} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          title="Download the lines shown"
+          disabled={!shown.length}
+          onClick={() => download(`${serviceId}.log`, shown.map((l) => `${l.time} ${l.text}`).join('\n'))}
+        >
+          <Download size={14} />
         </button>
         <button type="button" className="icon-btn" title="Clear the view" onClick={() => setLines([])}><Eraser size={14} /></button>
       </div>

@@ -87,3 +87,62 @@ export function findProblems(stack, matched) {
   const order = { error: 0, warn: 1 };
   return out.sort((a, b) => order[a.level] - order[b.level]);
 }
+
+/** Host ports a service wants that another running container already holds. */
+export function findPortConflicts(stack, containers = [], matched = {}) {
+  const out = [];
+  for (const svc of stack?.services || []) {
+    for (const p of svc.ports) {
+      if (p.access === 'internal' || p.host === '' || p.host == null) continue;
+      const protocol = p.protocol || 'tcp';
+      const holder = containers.find(
+        (c) =>
+          c.state === 'running' &&
+          c.id !== matched[svc.id]?.id &&
+          (c.ports || []).some((cp) => String(cp.host) === String(p.host) && (cp.protocol || 'tcp') === protocol),
+      );
+      if (holder) out.push({ service: svc.id, port: String(p.host), container: holder.name });
+    }
+  }
+  return out;
+}
+
+const EVENT_TEXT = {
+  create: () => 'Container created',
+  start: () => 'Started',
+  restart: () => 'Restarted',
+  destroy: () => 'Container removed',
+  pause: () => 'Paused',
+  unpause: () => 'Resumed',
+  oom: () => 'Ran out of memory',
+  die: (e) => (e.exitCode === 0 ? 'Stopped' : `Exited with code ${e.exitCode ?? '?'}`),
+  health_status: (e) => (e.detail === 'healthy' ? 'Health check passed' : e.detail === 'unhealthy' ? 'Health check started failing' : `Health: ${e.detail}`),
+};
+
+const EVENT_TONE = {
+  start: 'ok',
+  restart: 'wait',
+  oom: 'bad',
+  die: (e) => (e.exitCode === 0 ? 'off' : 'bad'),
+  health_status: (e) => (e.detail === 'healthy' ? 'ok' : e.detail === 'unhealthy' ? 'bad' : 'wait'),
+};
+
+/** Docker events for the stack's services, newest first, in plain words. */
+export function activityFor(stack, matched, events = [], serviceId = null) {
+  const byContainer = new Map(Object.entries(matched).map(([id, c]) => [c.id, id]));
+  const ids = new Set((stack?.services || []).map((s) => s.id));
+  const out = [];
+  for (const e of events) {
+    let service = byContainer.get(e.containerId);
+    if (!service && e.project === stack?.name && ids.has(e.service)) service = e.service;
+    if (!service || (serviceId && service !== serviceId)) continue;
+    const tone = EVENT_TONE[e.action];
+    out.push({
+      at: e.at,
+      service,
+      text: (EVENT_TEXT[e.action] || (() => e.action))(e),
+      tone: typeof tone === 'function' ? tone(e) : tone || 'off',
+    });
+  }
+  return out.reverse();
+}
