@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { autoLayout } from '../shared/compose.js';
 import { STATUS_TONE, matchContainers, statusOf, isUp } from '../shared/runtime.js';
 import { createService, uniqueId } from '../shared/templates.js';
-import { api } from './api.js';
+import { api, setUnauthorizedHandler } from './api.js';
 
 let saveTimer = null;
 let toastTimer = null;
@@ -29,6 +29,7 @@ function describeChanges(stack, prev, next, matched, pending) {
     if (now === 'failed') out.push({ tone: 'bad', text: c?.oomKilled ? `${svc.id} was killed for running out of memory` : `${svc.id} crashed with exit code ${c?.exitCode}` });
     else if (now === 'restarting') out.push({ tone: 'bad', text: `${svc.id} is stuck in a restart loop` });
     else if (now === 'unhealthy') out.push({ tone: 'bad', text: `${svc.id} is failing its health check` });
+    else if (now === 'unresponsive') out.push({ tone: 'bad', text: `${svc.id} is running but stopped answering` });
     else if (now === 'exited' && isUp(before)) out.push({ tone: 'info', text: `${svc.id} stopped` });
     else if (now === 'missing' && isUp(before)) out.push({ tone: 'info', text: `${svc.id}'s container was removed` });
     else if ((now === 'healthy' || now === 'running') && STATUS_TONE[before] === 'bad') out.push({ tone: 'ok', text: `${svc.id} is ${now === 'healthy' ? 'healthy' : 'running'} again` });
@@ -45,6 +46,8 @@ export const useStore = create((set, get) => {
       try {
         await api.saveStack(get().stack);
         set({ saveState: 'saved' });
+        // The server compares the saved canvas with the running containers.
+        get().pollChecks();
       } catch {
         set({ saveState: 'failed' });
       }
@@ -84,6 +87,32 @@ export const useStore = create((set, get) => {
     scheduleSave();
   };
 
+  setUnauthorizedHandler(() => set({ auth: { required: true, authenticated: false } }));
+
+  // Works out each service's status from Docker state and Quay's own probes, and says
+  // what changed since last time.
+  const evaluate = (comparable = true) => {
+    const s = get();
+    if (!s.stack) return;
+    const connected = s.runtime.docker.connected;
+    const statuses = {};
+    for (const svc of s.stack.services) statuses[svc.id] = statusOf(s.matched[svc.id], s.checks.probes[svc.id]);
+    const changes = comparable && connected && s.statusesReady ? describeChanges(s.stack, s.statuses, statuses, s.matched, s.pending) : [];
+    set({ statuses: connected ? statuses : {}, statusesReady: connected });
+    if (!changes.length) return;
+    const worst = changes.find((c) => c.tone === 'bad') || changes[0];
+    const more = changes.length - 1;
+    notify(more ? `${worst.text}, and ${more} more change${more === 1 ? '' : 's'}` : worst.text, worst.tone);
+    const bad = changes.filter((c) => c.tone === 'bad');
+    if (bad.length && get().desktopAlerts && canNotify() && Notification.permission === 'granted') {
+      try {
+        new Notification(`Quay: ${s.stack.name || 'stack'}`, { body: bad.map((c) => c.text).join('\n'), tag: 'quay-alert' });
+      } catch {
+        /* notifications are best effort */
+      }
+    }
+  };
+
   const notify = (message, tone = 'info') => {
     clearTimeout(toastTimer);
     set({ toast: { message, tone, at: Date.now() } });
@@ -99,6 +128,9 @@ export const useStore = create((set, get) => {
     runtimeLoaded: false,
     matched: {},
     statuses: {},
+    statusesReady: false,
+    checks: { probes: {}, drift: {} }, // probe results and canvas-vs-container differences, per service
+    auth: { required: false, authenticated: true },
     cpuHistory: {},
     selectedId: null,
     tab: 'overview',
@@ -127,35 +159,74 @@ export const useStore = create((set, get) => {
       try {
         runtime = await api.runtime();
       } catch (err) {
-        set({ runtime: { docker: { connected: false, error: err.message }, containers: [], events: [], host: {} }, matched: {}, statuses: {}, runtimeLoaded: true });
+        set({ runtime: { docker: { connected: false, error: err.message }, containers: [], events: [], host: {} }, matched: {}, statuses: {}, statusesReady: false, runtimeLoaded: true });
         return;
       }
       const s = get();
       if (!s.stack) return;
       const matched = matchContainers(s.stack, runtime.containers);
-      const statuses = {};
       const cpuHistory = {};
-      for (const svc of s.stack.services) statuses[svc.id] = statusOf(matched[svc.id]);
       for (const [id, c] of Object.entries(matched)) {
         cpuHistory[id] = [...(s.cpuHistory[id] || []), c.state === 'running' ? c.cpu ?? 0 : 0].slice(-40);
       }
-      // Only compare when Docker was reachable on both polls; otherwise everything "changes".
-      const comparable = s.runtimeLoaded && s.runtime.docker.connected && runtime.docker.connected;
-      const changes = comparable ? describeChanges(s.stack, s.statuses, statuses, matched, s.pending) : [];
-      set({ runtime, matched, statuses: runtime.docker.connected ? statuses : {}, cpuHistory, runtimeLoaded: true });
+      set({ runtime, matched, cpuHistory, runtimeLoaded: true });
+      evaluate();
+    },
 
-      if (changes.length) {
-        const worst = changes.find((c) => c.tone === 'bad') || changes[0];
-        const more = changes.length - 1;
-        notify(more ? `${worst.text}, and ${more} more change${more === 1 ? '' : 's'}` : worst.text, worst.tone);
-        const bad = changes.filter((c) => c.tone === 'bad');
-        if (bad.length && get().desktopAlerts && canNotify() && Notification.permission === 'granted') {
-          try {
-            new Notification(`Quay: ${s.stack.name || 'stack'}`, { body: bad.map((c) => c.text).join('\n'), tag: 'quay-alert' });
-          } catch {
-            /* notifications are best effort */
-          }
-        }
+    async pollChecks() {
+      try {
+        const checks = await api.checks();
+        set({ checks: { probes: checks.probes || {}, drift: checks.drift || {} } });
+        evaluate();
+      } catch {
+        /* keep the last results; the next round tries again */
+      }
+    },
+
+    async checkAuth() {
+      try {
+        const auth = await api.authStatus();
+        set({ auth });
+        return auth;
+      } catch (err) {
+        set({ loadError: err.message });
+        return null;
+      }
+    },
+
+    // Returns an error message, or null when signed in.
+    async login(password) {
+      try {
+        await api.login(password);
+      } catch (err) {
+        return err.message;
+      }
+      set({ auth: { required: true, authenticated: true } });
+      await get().load();
+      return null;
+    },
+
+    async logout() {
+      await api.logout().catch(() => {});
+      set({ auth: { required: true, authenticated: false }, stack: null });
+    },
+
+    async removeContainer(serviceId) {
+      const container = get().matched[serviceId];
+      if (!container) return;
+      set((st) => ({ pending: { ...st.pending, [serviceId]: 'remove' } }));
+      try {
+        await api.removeContainer(container.id);
+        await get().poll();
+        notify(`Removed ${serviceId}'s container. Deploy to create it again.`);
+      } catch (err) {
+        notify(`${serviceId}: ${err.message}`, 'bad');
+      } finally {
+        set((st) => {
+          const pending = { ...st.pending };
+          delete pending[serviceId];
+          return { pending };
+        });
       }
     },
 
@@ -277,6 +348,7 @@ export const useStore = create((set, get) => {
         saveState: 'saving',
         matched: matchContainers(stack, s.runtime.containers),
         statuses: {},
+        statusesReady: false,
         layoutVersion: s.layoutVersion + 1,
         fitVersion: s.fitVersion + 1,
         canUndo: true,

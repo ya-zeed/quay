@@ -1,14 +1,34 @@
 // Quay server: serves the canvas and exposes the local Docker Engine to it.
-// It listens on 127.0.0.1 only, because anyone who can reach it can control Docker.
+// By default it answers this machine only, because whoever can reach it controls Docker.
+// Setting QUAY_PASSWORD turns on a login and allows access from other computers.
 import express from 'express';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildCompose } from '../shared/compose.js';
+import { findDrift } from '../shared/drift.js';
+import { matchContainers } from '../shared/runtime.js';
 import { starterStack } from '../shared/templates.js';
-import { containerAction, dockerInfo, followLogs, getDocker, getRuntime, importFromDocker, onDockerChange } from './docker.js';
+import { createAuth } from './auth.js';
+import {
+  actualConfig,
+  containerAction,
+  dockerInfo,
+  followLogs,
+  getDocker,
+  getRuntime,
+  importFromDocker,
+  inspectContainer,
+  onDockerChange,
+  probeTarget,
+  removeContainer,
+} from './docker.js';
+import { metricsFor, startMetrics } from './metrics.js';
+import { runProbe } from './probes.js';
+import { attachTerminal } from './terminal.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dataDir = process.env.QUAY_DATA_DIR || path.join(root, 'data');
@@ -19,7 +39,19 @@ const PORT = Number(process.env.PORT || 4477);
 // Quay publishes it on the host's 127.0.0.1 only.
 const HOST = process.env.QUAY_HOST || '127.0.0.1';
 const IN_DOCKER = Boolean(process.env.QUAY_IN_DOCKER);
+const PASSWORD = process.env.QUAY_PASSWORD || '';
+const LOOPBACK = /^(127\.0\.0\.1|::1|localhost)$/;
 
+if (PASSWORD && PASSWORD.length < 8) {
+  console.error('QUAY_PASSWORD must be at least 8 characters. Quay gives full control of Docker, so pick a strong one.');
+  process.exit(1);
+}
+if (!PASSWORD && !IN_DOCKER && !LOOPBACK.test(HOST)) {
+  console.error(`Refusing to listen on ${HOST} without a password: anyone on the network could control Docker.\nSet QUAY_PASSWORD to allow access from other computers, or leave QUAY_HOST unset.`);
+  process.exit(1);
+}
+
+const auth = createAuth(PASSWORD);
 fs.mkdirSync(dataDir, { recursive: true });
 
 function readStack() {
@@ -36,24 +68,40 @@ function writeStack(stack) {
   fs.renameSync(tmp, stackFile);
 }
 
-const app = express();
-app.disable('x-powered-by');
+// ---- who may talk to the API ----------------------------------------------------------------
 
-// Only this machine's browser may talk to the API (blocks other sites and DNS rebinding).
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
-app.use('/api', (req, res, next) => {
+
+/** Returns why a request is refused, or null. Blocks other websites and DNS rebinding. */
+function refuseOrigin(req) {
   const host = req.headers.host || '';
-  const origin = req.headers.origin;
   let originHost = null;
-  if (origin) {
+  if (req.headers.origin) {
     try {
-      originHost = new URL(origin).host;
+      originHost = new URL(req.headers.origin).host;
     } catch {
       originHost = 'invalid';
     }
   }
-  if (!LOCAL.test(host) || (originHost && !LOCAL.test(originHost))) {
-    res.status(403).json({ error: 'This API only answers requests from this machine.' });
+  if (auth.enabled) {
+    // Remote access is on: any host name may be used, but only pages served by Quay itself.
+    return originHost && originHost !== host ? 'Requests from other websites are not accepted.' : null;
+  }
+  return !LOCAL.test(host) || (originHost && !LOCAL.test(originHost)) ? 'This API only answers requests from this machine.' : null;
+}
+
+const OPEN_PATHS = new Set(['/health', '/auth/status', '/auth/login']);
+
+const app = express();
+app.disable('x-powered-by');
+app.use('/api', (req, res, next) => {
+  const refusal = refuseOrigin(req);
+  if (refusal) {
+    res.status(403).json({ error: refusal });
+    return;
+  }
+  if (!OPEN_PATHS.has(req.path) && !auth.isAuthenticated(req)) {
+    res.status(401).json({ error: 'Sign in first.' });
     return;
   }
   next();
@@ -65,6 +113,19 @@ const wrap = (fn) => (req, res) => {
     if (!res.headersSent) res.status(err.statusCode && err.statusCode < 600 ? err.statusCode : 500).json({ error: err.json?.message || err.message || String(err) });
   });
 };
+
+app.get('/api/health', (_req, res) => res.json({ ok: true }));
+app.get('/api/auth/status', (req, res) => res.json({ required: auth.enabled, authenticated: auth.isAuthenticated(req) }));
+app.post('/api/auth/login', (req, res) => {
+  if (!auth.enabled) {
+    res.json({ ok: true });
+    return;
+  }
+  auth.login(req, res);
+});
+app.post('/api/auth/logout', (req, res) => auth.logout(req, res));
+
+// ---- the saved canvas -----------------------------------------------------------------------
 
 app.get('/api/stack', wrap(async (_req, res) => {
   const saved = readStack();
@@ -78,13 +139,14 @@ app.put('/api/stack', wrap(async (req, res) => {
     return;
   }
   writeStack(stack);
+  checksCache = { at: 0, value: null };
   res.json({ ok: true });
 }));
 
-app.get('/api/health', (_req, res) => res.json({ ok: true }));
+// ---- live state -----------------------------------------------------------------------------
 
 app.get('/api/runtime', wrap(async (_req, res) => {
-  res.json({ ...(await getRuntime()), host: { inDocker: IN_DOCKER } });
+  res.json({ ...(await getRuntime()), host: { inDocker: IN_DOCKER, login: auth.enabled } });
 }));
 
 // Tells the page the moment a container changes state, so it does not wait for the next poll.
@@ -103,6 +165,106 @@ app.get('/api/stream', (req, res) => {
     clearInterval(beat);
   });
 });
+
+// Probes from outside each container, and the differences between the canvas and what runs.
+let checksCache = { at: 0, value: null };
+let checksInFlight = null;
+onDockerChange(() => {
+  checksCache = { at: 0, value: null };
+});
+
+async function computeChecks() {
+  const stack = readStack();
+  const runtime = await getRuntime();
+  const result = { probes: {}, drift: {} };
+  if (!stack || !runtime.docker.connected) return result;
+  const matched = matchContainers(stack, runtime.containers);
+  const composed = buildCompose(stack, { mode: 'local', externalizeSecrets: false, registryImages: false, logRotation: false }).composed.services;
+  await Promise.all(
+    stack.services.map(async (svc) => {
+      const container = matched[svc.id];
+      if (!container) return;
+      let inspect;
+      try {
+        inspect = await inspectContainer(container.id);
+      } catch {
+        return;
+      }
+      const drift = findDrift(composed[svc.id], actualConfig(inspect), svc);
+      if (drift.length) result.drift[svc.id] = drift;
+      const probes = (svc.probes || []).filter((p) => p.type && p.port);
+      if (probes.length && inspect.State?.Running) {
+        result.probes[svc.id] = await Promise.all(probes.map((p) => runProbe(probeTarget(inspect, p.port, IN_DOCKER), p)));
+      }
+    }),
+  );
+  return result;
+}
+
+app.get('/api/checks', wrap(async (_req, res) => {
+  if (checksCache.value && Date.now() - checksCache.at < 8000) {
+    res.json(checksCache.value);
+    return;
+  }
+  if (!checksInFlight) {
+    checksInFlight = computeChecks()
+      .then((value) => {
+        checksCache = { at: Date.now(), value };
+        return value;
+      })
+      .finally(() => {
+        checksInFlight = null;
+      });
+  }
+  res.json(await checksInFlight);
+}));
+
+app.get('/api/containers/:id/metrics', (req, res) => {
+  res.json({ points: metricsFor(req.params.id) });
+});
+
+app.post('/api/containers/:id/:action', wrap(async (req, res) => {
+  await containerAction(req.params.id, req.params.action);
+  res.json({ ok: true });
+}));
+
+app.delete('/api/containers/:id', wrap(async (req, res) => {
+  await removeContainer(req.params.id);
+  res.json({ ok: true });
+}));
+
+app.get('/api/containers/:id/logs', wrap(async (req, res) => {
+  const tail = Math.min(Number(req.query.tail) || 300, 5000);
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+  res.write(': connected\n\n');
+  let stop = () => {};
+  try {
+    stop = await followLogs(
+      req.params.id,
+      tail,
+      (line) => res.write(`data: ${JSON.stringify(line)}\n\n`),
+      () => {
+        res.write('event: end\ndata: {}\n\n');
+        res.end();
+      },
+    );
+  } catch (err) {
+    res.write(`event: fail\ndata: ${JSON.stringify({ error: err.json?.message || err.message })}\n\n`);
+    res.end();
+    return;
+  }
+  const beat = setInterval(() => res.write(': beat\n\n'), 20000);
+  req.on('close', () => {
+    clearInterval(beat);
+    stop();
+  });
+}));
+
+app.get('/api/import/docker', wrap(async (_req, res) => {
+  res.json({ containers: await importFromDocker() });
+}));
+
+// ---- running docker compose -----------------------------------------------------------------
 
 function runCommand(command, args, options = {}) {
   return new Promise((resolve) => {
@@ -148,76 +310,14 @@ app.post('/api/validate', wrap(async (req, res) => {
   }
 }));
 
-app.post('/api/containers/:id/:action', wrap(async (req, res) => {
-  await containerAction(req.params.id, req.params.action);
-  res.json({ ok: true });
-}));
+const NAME_OK = /^[a-z0-9][a-z0-9_-]*$/;
 
-app.get('/api/containers/:id/logs', wrap(async (req, res) => {
-  const tail = Math.min(Number(req.query.tail) || 300, 5000);
-  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
-  res.write(': connected\n\n');
-  let stop = () => {};
-  try {
-    stop = await followLogs(
-      req.params.id,
-      tail,
-      (line) => res.write(`data: ${JSON.stringify(line)}\n\n`),
-      () => {
-        res.write('event: end\ndata: {}\n\n');
-        res.end();
-      },
-    );
-  } catch (err) {
-    res.write(`event: fail\ndata: ${JSON.stringify({ error: err.json?.message || err.message })}\n\n`);
-    res.end();
-    return;
-  }
-  const beat = setInterval(() => res.write(': beat\n\n'), 20000);
-  req.on('close', () => {
-    clearInterval(beat);
-    stop();
-  });
-}));
-
-app.get('/api/import/docker', wrap(async (_req, res) => {
-  res.json({ containers: await importFromDocker() });
-}));
-
-// Writes the local compose file and runs `docker compose up -d`, streaming the output.
-app.post('/api/deploy', wrap(async (req, res) => {
-  const { stack, services } = req.body || {};
-  if (!stack || !Array.isArray(stack.services) || !stack.name) {
-    res.status(400).json({ error: 'Give the stack a name before deploying.' });
-    return;
-  }
-  if (!/^[a-z0-9][a-z0-9_-]*$/.test(stack.name)) {
-    res.status(400).json({ error: 'The stack name may only use lowercase letters, digits, dashes and underscores.' });
-    return;
-  }
-  await getDocker();
+/** Streams a docker compose command's output to the response, ending with "[exit N]". */
+function streamCompose(res, args, cwd) {
   const info = dockerInfo();
-  if (!info.connected) {
-    res.status(503).json({ error: info.error });
-    return;
-  }
-  const built = buildCompose(stack, { mode: 'local', externalizeSecrets: false, registryImages: false, logRotation: false });
-  const errors = built.issues.filter((i) => i.level === 'error');
-  if (errors.length) {
-    res.status(400).json({ error: errors.map((e) => `${e.service}: ${e.message}`).join('\n') });
-    return;
-  }
-  const dir = path.join(deployDir, stack.name);
-  fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, 'docker-compose.yml');
-  fs.writeFileSync(file, built.yaml);
-  const projectDir = stack.projectDir && fs.existsSync(stack.projectDir) ? stack.projectDir : dir;
-
-  const only = Array.isArray(services) ? services.filter((s) => stack.services.some((x) => x.id === s)) : [];
-  const args = ['compose', '-p', stack.name, '-f', file, '--project-directory', projectDir, 'up', '-d', ...only];
   res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
   res.write(`$ docker ${args.join(' ')}\n\n`);
-  const child = spawn('docker', args, { cwd: projectDir, env: { ...process.env, DOCKER_HOST: info.dockerHost } });
+  const child = spawn('docker', args, { cwd, env: { ...process.env, DOCKER_HOST: info.dockerHost } });
   child.stdout.on('data', (d) => res.write(d));
   child.stderr.on('data', (d) => res.write(d));
   child.on('error', (err) => {
@@ -225,9 +325,67 @@ app.post('/api/deploy', wrap(async (req, res) => {
     res.end();
   });
   child.on('close', (code) => {
+    checksCache = { at: 0, value: null };
     res.write(`\n[exit ${code}]\n`);
     res.end();
   });
+}
+
+async function requireDocker(res) {
+  await getDocker();
+  const info = dockerInfo();
+  if (!info.connected) {
+    res.status(503).json({ error: info.error });
+    return false;
+  }
+  return true;
+}
+
+// Writes the local compose file and runs `docker compose up -d`, streaming the output.
+app.post('/api/deploy', wrap(async (req, res) => {
+  const { stack, services, pull, build, recreate } = req.body || {};
+  if (!stack || !Array.isArray(stack.services) || !stack.name) {
+    res.status(400).json({ error: 'Give the stack a name before deploying.' });
+    return;
+  }
+  if (!NAME_OK.test(stack.name)) {
+    res.status(400).json({ error: 'The stack name may only use lowercase letters, digits, dashes and underscores.' });
+    return;
+  }
+  if (!(await requireDocker(res))) return;
+  const dir = path.join(deployDir, stack.name);
+  fs.mkdirSync(dir, { recursive: true });
+  const built = buildCompose(stack, { mode: 'local', externalizeSecrets: false, registryImages: false, logRotation: false, generatedDir: dir });
+  const errors = built.issues.filter((i) => i.level === 'error');
+  if (errors.length) {
+    res.status(400).json({ error: errors.map((e) => `${e.service}: ${e.message}`).join('\n') });
+    return;
+  }
+  const file = path.join(dir, 'docker-compose.yml');
+  fs.writeFileSync(file, built.yaml);
+  for (const extra of built.extraFiles) fs.writeFileSync(path.join(dir, extra.name), extra.text);
+  const projectDir = stack.projectDir && fs.existsSync(stack.projectDir) ? stack.projectDir : dir;
+
+  const only = Array.isArray(services) ? services.filter((s) => stack.services.some((x) => x.id === s)) : [];
+  const args = ['compose', '-p', stack.name, '-f', file, '--project-directory', projectDir, 'up', '-d'];
+  if (pull) args.push('--pull', 'always');
+  if (build) args.push('--build');
+  if (recreate) args.push('--force-recreate');
+  args.push(...only);
+  streamCompose(res, args, projectDir);
+}));
+
+// Stops and removes the stack's containers and network. Volumes go only when asked.
+app.post('/api/down', wrap(async (req, res) => {
+  const { name, volumes } = req.body || {};
+  if (!name || !NAME_OK.test(name)) {
+    res.status(400).json({ error: 'The stack needs a valid name.' });
+    return;
+  }
+  if (!(await requireDocker(res))) return;
+  const args = ['compose', '-p', name, 'down'];
+  if (volumes) args.push('--volumes');
+  streamCompose(res, args, dataDir);
 }));
 
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Unknown API route.' }));
@@ -240,6 +398,10 @@ if (fs.existsSync(dist)) {
   app.get('/', (_req, res) => res.type('text').send('The interface is not built yet. Run: npm run build'));
 }
 
-app.listen(PORT, HOST, () => {
-  console.log(`Quay is running at http://localhost:${PORT}`);
+const server = http.createServer(app);
+attachTerminal(server, (req) => refuseOrigin(req) || (auth.isAuthenticated(req) ? null : 'Sign in first.'));
+startMetrics();
+
+server.listen(PORT, HOST, () => {
+  console.log(`Quay is running at http://localhost:${PORT}${auth.enabled ? ' (password login is on)' : ''}`);
 });

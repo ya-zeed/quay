@@ -18,6 +18,17 @@ services:
       # To deploy services that build from source or mount relative folders, also mount
       # your project folder at the same path it has on the host, for example:
       # - /home/you/projects/my-stack:/home/you/projects/my-stack
+    extra_hosts:
+      # Lets Quay's outside checks reach ports that services publish on the host.
+      - host.docker.internal:host-gateway
+
+    # To open Quay from other computers, set a password and publish the port on every
+    # interface. Without HTTPS in front, the password travels in clear text, so do this
+    # only on a network you trust or behind an HTTPS proxy.
+    # environment:
+    #   QUAY_PASSWORD: choose-a-long-password
+    # ports:
+    #   - 4477:4477
 
 volumes:
   quay-data: {}

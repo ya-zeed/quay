@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react';
-import { Bell, BellOff, CircleAlert, History, Download, FileDown, LayoutGrid, Play, Plus, Redo2, Rocket, Square, TriangleAlert, Undo2 } from 'lucide-react';
+import { Bell, BellOff, CircleAlert, Ellipsis, History, LogOut, Trash2, Download, FileDown, LayoutGrid, Play, Plus, Redo2, Rocket, Square, TriangleAlert, Undo2 } from 'lucide-react';
 import { KINDS } from '../shared/templates.js';
 import { activityFor, findProblems, isUp, statusOf } from '../shared/runtime.js';
 import { useStore } from './store.js';
@@ -11,6 +11,7 @@ import ExportDialog from './components/ExportDialog.jsx';
 import ImportDialog from './components/ImportDialog.jsx';
 import DeployDialog from './components/DeployDialog.jsx';
 import KindIcon from './components/KindIcon.jsx';
+import Login from './components/Login.jsx';
 
 function useOutsideClose(open, onClose) {
   const ref = useRef(null);
@@ -52,6 +53,32 @@ function AddMenu() {
               <span>{kind === 'custom' ? 'Any Docker image' : def.label}</span>
             </button>
           ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function MoreMenu() {
+  const [open, setOpen] = useState(false);
+  const openDialog = useStore((s) => s.openDialog);
+  const logout = useStore((s) => s.logout);
+  const connected = useStore((s) => s.runtime.docker.connected);
+  const login = useStore((s) => Boolean(s.runtime.host?.login));
+  const ref = useOutsideClose(open, () => setOpen(false));
+  return (
+    <div className="menu-wrap" ref={ref}>
+      <button type="button" className="btn btn-icon" aria-haspopup="menu" aria-expanded={open} aria-label="More actions" title="More actions" onClick={() => setOpen((o) => !o)}><Ellipsis size={16} /></button>
+      {open ? (
+        <div className="menu menu-right" role="menu">
+          <button type="button" role="menuitem" disabled={!connected} onClick={() => { setOpen(false); openDialog({ type: 'deploy', mode: 'down' }); }}>
+            <Trash2 size={16} /><span>Remove the stack's containers…</span>
+          </button>
+          {login ? (
+            <button type="button" role="menuitem" onClick={() => { setOpen(false); logout(); }}>
+              <LogOut size={16} /><span>Sign out</span>
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -128,6 +155,7 @@ function TopBar() {
       </div>
       <button type="button" className="btn" disabled={!docker.connected} onClick={() => openDialog({ type: 'deploy' })}><Rocket size={15} />Deploy</button>
       <button type="button" className="btn btn-primary" onClick={() => openDialog({ type: 'export' })}><Download size={15} />Export compose</button>
+      <MoreMenu />
     </header>
   );
 }
@@ -140,10 +168,12 @@ function StatusBar() {
   const events = useStore((s) => s.runtime.events);
   const [open, setOpen] = useState(false); // false | 'problems' | 'activity'
   const ref = useOutsideClose(Boolean(open), () => setOpen(false));
-  const problems = useMemo(() => findProblems(stack, matched), [stack, matched]);
+  const checks = useStore((s) => s.checks);
+  const problems = useMemo(() => findProblems(stack, matched, checks), [stack, matched, checks]);
   const activity = useMemo(() => activityFor(stack, matched, events).slice(0, 60), [stack, matched, events]);
   const total = stack.services.length;
-  const up = stack.services.filter((s) => isUp(statusOf(matched[s.id]))).length;
+  const up = stack.services.filter((s) => isUp(statusOf(matched[s.id], checks.probes[s.id]))).length;
+  const answering = stack.services.filter((s) => ['healthy', 'running'].includes(statusOf(matched[s.id], checks.probes[s.id]))).length;
   const deployed = stack.services.filter((s) => matched[s.id]).length;
   const errors = problems.filter((p) => p.level === 'error').length;
   const tone = !docker.connected ? 'off' : errors ? 'bad' : problems.length ? 'wait' : up === total && total ? 'ok' : 'off';
@@ -152,7 +182,7 @@ function StatusBar() {
   if (!docker.connected) summary = 'Docker is not running, so live status is paused. You can still design the stack and export it.';
   else if (!total) summary = 'The canvas is empty.';
   else if (!deployed) summary = `None of the ${total} services has a container yet. Deploy the stack, or import your running containers.`;
-  else if (up === total && !problems.length) summary = `All ${total} services are running.`;
+  else if (answering === total && !errors) summary = `All ${total} services are running.`;
   else summary = `${up} of ${total} services running${deployed < total ? `, ${total - deployed} not deployed` : ''}.`;
 
   return (
@@ -184,7 +214,7 @@ function StatusBar() {
       {open === 'problems' && problems.length ? (
         <div className="problems" role="dialog" aria-label="Problems">
           {problems.map((p, i) => (
-            <button type="button" key={i} className={`problem problem-${p.level}`} onClick={() => { select(p.service, p.level === 'error' ? 'logs' : 'overview'); setOpen(false); }}>
+            <button type="button" key={i} className={`problem problem-${p.level}`} onClick={() => { select(p.service, /Crashed|restarting|Killed/.test(p.message) ? 'logs' : 'overview'); setOpen(false); }}>
               {p.level === 'error' ? <CircleAlert size={15} /> : <TriangleAlert size={15} />}
               <span><b className="mono">{p.service}</b>{p.message}</span>
             </button>
@@ -246,7 +276,7 @@ function Shell() {
       <StatusBar />
       {dialog?.type === 'export' ? <ExportDialog /> : null}
       {dialog?.type === 'import' ? <ImportDialog initial={dialog.initial} /> : null}
-      {dialog?.type === 'deploy' ? <DeployDialog services={dialog.services} /> : null}
+      {dialog?.type === 'deploy' ? <DeployDialog key={dialog.mode || 'deploy'} services={dialog.services} mode={dialog.mode} /> : null}
       {toast ? <div className={`toast toast-${toast.tone}`} role="status" key={toast.at}>{toast.message}</div> : null}
     </div>
   );
@@ -255,27 +285,47 @@ function Shell() {
 export default function App() {
   const ready = useStore((s) => Boolean(s.stack));
   const loadError = useStore((s) => s.loadError);
+  const auth = useStore((s) => s.auth);
   const load = useStore((s) => s.load);
   const poll = useStore((s) => s.poll);
+  const pollChecks = useStore((s) => s.pollChecks);
+  const checkAuth = useStore((s) => s.checkAuth);
+  const [booted, setBooted] = useState(false);
+
+  const start = async () => {
+    const status = await checkAuth();
+    setBooted(true);
+    if (status && (!status.required || status.authenticated)) load();
+  };
 
   useEffect(() => {
-    load();
-  }, [load]);
+    start();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
+  const signedIn = !auth.required || auth.authenticated;
   useEffect(() => {
-    if (!ready) return undefined;
+    if (!ready || !signedIn) return undefined;
+    const watching = () => !document.hidden || useStore.getState().desktopAlerts;
     poll();
+    pollChecks();
     // Stats refresh on a timer; state changes arrive at once through the event stream.
-    const timer = setInterval(() => {
-      if (!document.hidden || useStore.getState().desktopAlerts) poll();
-    }, 2500);
+    const timer = setInterval(() => watching() && poll(), 2500);
+    const checksTimer = setInterval(() => watching() && pollChecks(), 10000);
+    let afterEvent = null;
     const stream = new EventSource('/api/stream');
-    stream.onmessage = () => poll();
+    stream.onmessage = () => {
+      poll();
+      clearTimeout(afterEvent);
+      afterEvent = setTimeout(pollChecks, 1500);
+    };
     return () => {
       clearInterval(timer);
+      clearInterval(checksTimer);
+      clearTimeout(afterEvent);
       stream.close();
     };
-  }, [ready, poll]);
+  }, [ready, signedIn, poll, pollChecks]);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -297,10 +347,11 @@ export default function App() {
       <div className="boot">
         <h1>Quay cannot reach its server</h1>
         <p>{loadError}</p>
-        <button type="button" className="btn btn-primary" onClick={load}>Try again</button>
+        <button type="button" className="btn btn-primary" onClick={() => { useStore.setState({ loadError: null }); start(); }}>Try again</button>
       </div>
     );
   }
+  if (booted && !signedIn) return <Login />;
   if (!ready) return <div className="boot"><p>Loading the canvas…</p></div>;
   return (
     <ReactFlowProvider>

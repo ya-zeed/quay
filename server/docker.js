@@ -239,6 +239,9 @@ async function describe(docker, summary) {
       const limit = stats.memory_stats?.limit;
       out.memLimit = inspect.HostConfig?.Memory ? limit : null;
       out.memTotal = limit || null;
+      const nets = Object.values(stats.networks || {});
+      out.rx = nets.length ? nets.reduce((sum, n) => sum + (n.rx_bytes || 0), 0) : null;
+      out.tx = nets.length ? nets.reduce((sum, n) => sum + (n.tx_bytes || 0), 0) : null;
     } catch {
       /* stats are optional */
     }
@@ -262,6 +265,50 @@ export async function getRuntime() {
     markDisconnected(err);
     return { docker: { ...info, error: info.error || err.message }, containers: [], events: [] };
   }
+}
+
+export async function inspectContainer(id) {
+  const docker = await getDocker();
+  if (!docker) throw new Error(info.error);
+  return docker.getContainer(id).inspect();
+}
+
+/** The settings a container was actually created with, in the shape shared/drift.js compares. */
+export function actualConfig(inspect) {
+  const cfg = inspect.Config || {};
+  const env = {};
+  for (const line of cfg.Env || []) {
+    const i = line.indexOf('=');
+    env[i === -1 ? line : line.slice(0, i)] = i === -1 ? '' : line.slice(i + 1);
+  }
+  return {
+    image: cfg.Image || '',
+    env,
+    cmd: cfg.Cmd || [],
+    restart: inspect.HostConfig?.RestartPolicy?.Name || 'no',
+    ports: portsFromInspect(inspect),
+    mounts: (inspect.Mounts || []).map((m) => m.Destination),
+  };
+}
+
+/** Where Quay can reach a container port: its published host port, or the container's own address. */
+export function probeTarget(inspect, containerPort, inDocker) {
+  const bindings = inspect.NetworkSettings?.Ports?.[`${containerPort}/tcp`];
+  if (bindings?.length) {
+    const b = bindings.find((x) => !String(x.HostIp).includes(':')) || bindings[0];
+    const ip = b.HostIp;
+    const host = inDocker ? 'host.docker.internal' : !ip || ip === '0.0.0.0' || ip === '::' ? '127.0.0.1' : ip;
+    return { host, port: Number(b.HostPort), via: 'published' };
+  }
+  const address = Object.values(inspect.NetworkSettings?.Networks || {}).map((n) => n.IPAddress).find(Boolean);
+  return address ? { host: address, port: Number(containerPort), via: 'direct' } : null;
+}
+
+export async function removeContainer(id) {
+  const docker = await getDocker();
+  if (!docker) throw new Error(info.error);
+  await docker.getContainer(id).remove({ force: true });
+  cache = { at: 0, value: null };
 }
 
 export async function containerAction(id, action) {

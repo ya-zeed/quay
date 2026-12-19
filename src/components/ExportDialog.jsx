@@ -34,7 +34,7 @@ export default function ExportDialog() {
   const stack = useStore((s) => s.stack);
   const closeDialog = useStore((s) => s.closeDialog);
   const select = useStore((s) => s.select);
-  const [options, setOptions] = useState({ mode: 'production', externalizeSecrets: true, registryImages: true, logRotation: true });
+  const [options, setOptions] = useState({ mode: 'production', externalizeSecrets: true, registryImages: true, logRotation: true, proxyOnly: true });
   const [file, setFile] = useState('compose');
   const [copied, setCopied] = useState(false);
   const production = options.mode === 'production';
@@ -47,8 +47,10 @@ export default function ExportDialog() {
       { key: 'example', name: '.env.example', text: built.envExample, kind: 'env' },
       { key: 'env', name: '.env', text: built.env, kind: 'env' },
     ] : []),
+    ...built.extraFiles.map((f) => ({ key: f.name, name: f.name, text: f.text, kind: 'text', generated: true })),
     { key: 'notes', name: 'DEPLOY.md', text: notes, kind: 'text' },
   ];
+  const hasRoutes = stack.services.some((s) => (s.routes || []).some((r) => r.host && r.service && r.port));
 
   // Ask Docker Compose itself whether it accepts the file, a moment after the last change.
   const [check, setCheck] = useState({ state: 'checking' });
@@ -69,6 +71,7 @@ export default function ExportDialog() {
   const downloadBundle = () => {
     const entries = { 'docker-compose.yml': strToU8(built.yaml), 'DEPLOY.md': strToU8(notes) };
     if (built.envExample) entries['.env.example'] = strToU8(built.envExample);
+    for (const f of built.extraFiles) entries[f.name] = strToU8(f.text);
     const folder = `${stack.name || 'stack'}-${options.mode}`;
     download(`${folder}.zip`, zipSync({ [folder]: entries }), 'application/zip');
   };
@@ -112,6 +115,12 @@ export default function ExportDialog() {
               <input type="checkbox" disabled={!production} checked={production && options.logRotation} onChange={(e) => set({ logRotation: e.target.checked })} />
               <span>Cap log size<small>Keeps three 10 MB log files per container so the disk does not fill up.</small></span>
             </label>
+            {hasRoutes ? (
+              <label className={`check${production ? '' : ' is-disabled'}`}>
+                <input type="checkbox" disabled={!production} checked={production && options.proxyOnly} onChange={(e) => set({ proxyOnly: e.target.checked })} />
+                <span>Reach web services only through the HTTPS proxy<small>Services with a route stop publishing their own port, so everything goes through ports 80 and 443.</small></span>
+              </label>
+            ) : null}
           </div>
 
           <h3>
@@ -160,9 +169,10 @@ export default function ExportDialog() {
             </div>
             <button type="button" className="btn" onClick={onCopy}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? 'Copied' : 'Copy'}</button>
             <button type="button" className="btn" onClick={() => download(current.name, current.text)}><Download size={14} />Download file</button>
-            <button type="button" className="btn btn-primary" onClick={downloadBundle} title="A zip with docker-compose.yml, .env.example and DEPLOY.md. The .env with real secrets is left out."><Package size={14} />Download handoff bundle</button>
+            <button type="button" className="btn btn-primary" onClick={downloadBundle} title="A zip with docker-compose.yml, .env.example, DEPLOY.md and any generated files. The .env with real secrets is left out."><Package size={14} />Download handoff bundle</button>
           </div>
           {current.key === 'env' ? <p className="file-note">Contains the real secret values from this canvas. Send it to production through a private channel, never in the repository.</p> : null}
+          {current.generated ? <p className="file-note">Written by Quay from the proxy's routes. Keep it next to docker-compose.yml; it is included in the handoff bundle.</p> : null}
           {current.key === 'notes' ? <p className="file-note">Step-by-step notes for whoever deploys this: what to prepare, how to start it, how to check it. Included in the handoff bundle.</p> : null}
           {current.key === 'example' ? <p className="file-note">Lists every secret the stack needs, with the values left blank. Safe to commit.</p> : null}
           <pre className="code" tabIndex={0}><code dangerouslySetInnerHTML={{ __html: html }} /></pre>

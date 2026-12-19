@@ -1,19 +1,24 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import YAML from 'yaml';
 import { ClipboardPaste, Eye, EyeOff, Link2, Lock, LockOpen, Maximize2, Minimize2, Play, Plus, Rocket, RotateCw, Square, Trash2, X } from 'lucide-react';
 import { KINDS } from '../../shared/templates.js';
 import { looksSecret } from '../../shared/compose.js';
-import { STATUS_TEXT, STATUS_TONE, activityFor, findPortConflicts, findProblems, isUp, statusOf } from '../../shared/runtime.js';
+import { STATUS_TEXT, STATUS_TONE, activityFor, certLevel, certTimeLeft, findPortConflicts, findProblems, isUp, probeName, statusOf } from '../../shared/runtime.js';
 import { useStore } from '../store.js';
 import { bytes, clockTime, percent, since } from '../format.js';
 import KindIcon from './KindIcon.jsx';
 import LogsPanel from './LogsPanel.jsx';
+import MetricsCharts from './MetricsCharts.jsx';
+
+// The terminal emulator is large, so it loads only when the tab is opened.
+const TerminalPanel = lazy(() => import('./TerminalPanel.jsx'));
 
 const TABS = [
   ['overview', 'Overview'],
   ['variables', 'Variables'],
   ['settings', 'Settings'],
   ['logs', 'Logs'],
+  ['terminal', 'Terminal'],
 ];
 
 function Field({ label, hint, children, wide }) {
@@ -53,9 +58,19 @@ function Overview({ svc }) {
   const select = useStore((s) => s.select);
   const openDialog = useStore((s) => s.openDialog);
   const c = matched[svc.id];
-  const status = statusOf(c);
+  const checks = useStore((s) => s.checks);
+  const removeContainer = useStore((s) => s.removeContainer);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const probes = checks.probes[svc.id] || [];
+  const drift = c ? checks.drift[svc.id] || [] : [];
+  const status = statusOf(c, probes);
   const up = isUp(status);
-  const problems = useMemo(() => findProblems(stack, matched).filter((p) => p.service === svc.id), [stack, matched, svc.id]);
+  // Drift gets its own block with a redeploy button, so leave it out of the plain list.
+  const problems = useMemo(
+    () => findProblems(stack, matched, { probes: checks.probes }).filter((p) => p.service === svc.id),
+    [stack, matched, checks.probes, svc.id],
+  );
+  useEffect(() => setConfirmRemove(false), [svc.id, c?.id]);
   const usedBy = stack.services.filter((s) => s.dependsOn.some((d) => d.service === svc.id));
   const containers = useStore((s) => s.runtime.containers);
   const events = useStore((s) => s.runtime.events);
@@ -95,9 +110,31 @@ function Overview({ svc }) {
             <button type="button" className="btn" onClick={() => openDialog({ type: 'deploy', services: [svc.id] })}>
               <Rocket size={14} />{c ? 'Redeploy' : 'Deploy'}
             </button>
+            {c && !confirmRemove ? (
+              <button type="button" className="btn btn-quiet" disabled={Boolean(pending)} onClick={() => setConfirmRemove(true)}><Trash2 size={14} />Remove container</button>
+            ) : null}
+          </div>
+        ) : null}
+        {c && confirmRemove ? (
+          <div className="btn-row confirm-row">
+            <span>Stop and delete this container? Named volumes keep their data.</span>
+            <button type="button" className="btn btn-danger" onClick={() => { setConfirmRemove(false); removeContainer(svc.id); }}>Remove container</button>
+            <button type="button" className="btn" onClick={() => setConfirmRemove(false)}>Keep it</button>
           </div>
         ) : null}
       </section>
+
+      {drift.length ? (
+        <section className="drift">
+          <strong>The canvas and the running container differ</strong>
+          <ul>
+            {drift.map((d, i) => <li key={i}>{d.detail}</li>)}
+          </ul>
+          <div className="btn-row">
+            <button type="button" className="btn btn-primary" onClick={() => openDialog({ type: 'deploy', services: [svc.id] })}><Rocket size={14} />Redeploy to apply</button>
+          </div>
+        </section>
+      ) : null}
 
       {problems.length || conflicts.length ? (
         <section className="findings">
@@ -109,6 +146,36 @@ function Overview({ svc }) {
               Host port {x.port} is held by <span className="mono">{x.container}</span>. This service cannot start until that container stops or you change the port in Settings.
             </p>
           ))}
+        </section>
+      ) : null}
+
+      {probes.length ? (
+        <section>
+          <h3>Checks from outside</h3>
+          <ul className="probes">
+            {probes.map((p, i) => (
+              <li key={i} className={`tone-${p.ok ? 'ok' : p.ok === false ? 'bad' : 'off'}`}>
+                <i className="lamp" />
+                <div>
+                  <span className="mono">{probeName(p)}</span>
+                  <span className="muted">{p.ok ? `${p.detail} in ${p.ms} ms` : p.ok === false ? p.detail : `Not checked: ${p.detail}.`}</span>
+                  {(p.certs || []).map((cert, j) => (
+                    <span key={j} className={certLevel(cert) === 'error' ? 'cert cert-bad' : certLevel(cert) === 'warn' ? 'cert cert-warn' : 'cert'}>
+                      {cert.role === 'leaf' ? 'Certificate' : cert.role === 'root' ? 'Root certificate' : 'Intermediate certificate'} “{cert.name}” {cert.hoursLeft < 0 ? 'expired' : 'expires'} {certTimeLeft(cert)} ({cert.expires.slice(0, 10)})
+                      {cert.lifetimeDays <= 60 && certLevel(cert) === null ? ', renews on its own' : ''}
+                    </span>
+                  ))}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {c && up ? (
+        <section>
+          <h3>Last hour</h3>
+          <MetricsCharts containerId={c.id} />
         </section>
       ) : null}
 
@@ -304,6 +371,48 @@ function Variables({ svc }) {
   );
 }
 
+function Routes({ svc }) {
+  const stack = useStore((s) => s.stack);
+  const updateService = useStore((s) => s.updateService);
+  const update = (fn) => updateService(svc.id, fn);
+  const others = stack.services.filter((s) => s.id !== svc.id);
+  const defaultPort = (id) => String(stack.services.find((s) => s.id === id)?.ports[0]?.container || '');
+
+  return (
+    <section>
+      <h3>Routes</h3>
+      {(svc.routes || []).map((r, i) => (
+        <div className="route-row" key={i}>
+          <Commit mono value={r.host} placeholder="app.example.com" aria-label="Domain" onCommit={(v) => update((s) => { s.routes[i].host = v.trim().toLowerCase(); })} />
+          <Commit mono value={r.path} placeholder="/ (everything)" aria-label="Path prefix" onCommit={(v) => update((s) => { s.routes[i].path = v.trim(); })} />
+          <select
+            className="input"
+            aria-label="Service that receives the requests"
+            value={r.service}
+            onChange={(e) => update((s) => {
+              s.routes[i].service = e.target.value;
+              s.routes[i].port = defaultPort(e.target.value);
+              // Draw the link too, so the canvas shows what the proxy fronts.
+              if (e.target.value && !s.dependsOn.some((d) => d.service === e.target.value)) s.dependsOn.push({ service: e.target.value, condition: 'auto' });
+            })}
+          >
+            <option value="">Choose a service</option>
+            {others.map((o) => <option key={o.id} value={o.id}>{o.id}</option>)}
+          </select>
+          <Commit mono value={r.port} placeholder="port" aria-label="Port on that service" inputMode="numeric" onCommit={(v) => update((s) => { s.routes[i].port = v.trim(); })} />
+          <button type="button" className="icon-btn" title="Remove route" onClick={() => update((s) => { s.routes.splice(i, 1); })}><Trash2 size={14} /></button>
+        </div>
+      ))}
+      <button type="button" className="btn" onClick={() => update((s) => { s.routes = [...(s.routes || []), { host: '', path: '', service: '', port: '' }]; })}><Plus size={14} />Add route</button>
+      <p className="field-hint">
+        Each route sends a domain (and optionally a path such as <span className="mono">/api</span>) to a service. The proxy gets HTTPS certificates on its own once the domain's
+        DNS points at the server and ports 80 and 443 are open. In the production export, services behind the proxy stop publishing their own port. Quay writes the
+        <span className="mono"> Caddyfile</span> for you.
+      </p>
+    </section>
+  );
+}
+
 function Settings({ svc }) {
   const updateService = useStore((s) => s.updateService);
   const renameService = useStore((s) => s.renameService);
@@ -459,6 +568,35 @@ function Settings({ svc }) {
       </section>
 
       <section>
+        <h3>Checks from outside</h3>
+        {(svc.probes || []).map((p, i) => (
+          <div className="probe-row" key={i}>
+            <select className="input" aria-label="Kind of check" value={p.type} onChange={(e) => update((s) => { s.probes[i].type = e.target.value; })}>
+              <option value="http">HTTP</option>
+              <option value="https">HTTPS</option>
+              <option value="tcp">TCP port</option>
+              <option value="tls">TLS certificate</option>
+            </select>
+            <Commit mono value={p.port} placeholder="port" aria-label="Container port" inputMode="numeric" onCommit={(v) => update((s) => { s.probes[i].port = v.trim(); })} />
+            {p.type === 'http' || p.type === 'https' ? (
+              <Commit mono value={p.path} placeholder="/health" aria-label="Path" onCommit={(v) => update((s) => { s.probes[i].path = v.trim(); })} />
+            ) : <span />}
+            {p.type !== 'tcp' ? (
+              <Commit mono value={p.host} placeholder="host name (optional)" aria-label="Host name to ask for" title="The domain to request, when the service answers differently per domain (a proxy, for example)" onCommit={(v) => update((s) => { s.probes[i].host = v.trim(); })} />
+            ) : <span />}
+            <button type="button" className="icon-btn" title="Remove check" onClick={() => update((s) => { s.probes.splice(i, 1); })}><Trash2 size={14} /></button>
+          </div>
+        ))}
+        <button type="button" className="btn" onClick={() => update((s) => { s.probes = [...(s.probes || []), { type: 'http', port: String(s.ports[0]?.container || ''), path: '/' }]; })}><Plus size={14} />Add check</button>
+        <p className="field-hint">
+          Quay calls the container's port itself every few seconds, so it notices a service that is running but not answering. This works for images with no shell, where
+          Docker's health check cannot run. HTTPS and TLS checks also warn before a certificate expires. The port must be published (Public or Local only) to be reachable.
+        </p>
+      </section>
+
+      {svc.kind === 'proxy' ? <Routes svc={svc} /> : null}
+
+      <section>
         <h3>Limits</h3>
         <div className="grid2">
           <Field label="CPUs"><Commit mono value={svc.resources?.cpus} placeholder="no limit" onCommit={(v) => update((s) => { s.resources = { ...s.resources, cpus: v.trim() }; })} /></Field>
@@ -526,6 +664,11 @@ export default function Inspector() {
       {tab === 'variables' ? <Variables svc={svc} /> : null}
       {tab === 'settings' ? <Settings svc={svc} /> : null}
       {tab === 'logs' ? <LogsPanel key={container?.id || 'none'} serviceId={svc.id} container={container} /> : null}
+      {tab === 'terminal' ? (
+        <Suspense fallback={<div className="pane"><p className="empty">Loading the terminal…</p></div>}>
+          <TerminalPanel key={container?.id || 'none'} serviceId={svc.id} container={container} />
+        </Suspense>
+      ) : null}
     </aside>
   );
 }

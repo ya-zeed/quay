@@ -21,14 +21,20 @@ export function matchContainers(stack, containers = []) {
   return map;
 }
 
-// One of: running, healthy, starting, unhealthy, restarting, exited, failed, paused, created, missing
-export function statusOf(container) {
+// One of: running, healthy, starting, unhealthy, unresponsive, restarting, exited, failed,
+// paused, created, missing. `probes` are Quay's own checks from outside the container.
+export function statusOf(container, probes) {
   if (!container) return 'missing';
   const { state, health, exitCode } = container;
   if (state === 'running') {
-    if (health === 'healthy') return 'healthy';
     if (health === 'unhealthy') return 'unhealthy';
     if (health === 'starting') return 'starting';
+    if (probes?.some((p) => p.ok === false)) {
+      // Give a fresh container half a minute before calling a silent port a failure.
+      const age = Date.now() - new Date(container.startedAt).getTime();
+      return age < 30000 ? 'starting' : 'unresponsive';
+    }
+    if (health === 'healthy' || probes?.some((p) => p.ok)) return 'healthy';
     return 'running';
   }
   if (state === 'restarting') return 'restarting';
@@ -42,6 +48,7 @@ export const STATUS_TEXT = {
   running: 'Running',
   starting: 'Starting',
   unhealthy: 'Unhealthy',
+  unresponsive: 'Not responding',
   restarting: 'Restart loop',
   exited: 'Stopped',
   failed: 'Crashed',
@@ -55,6 +62,7 @@ export const STATUS_TONE = {
   running: 'ok',
   starting: 'wait',
   unhealthy: 'bad',
+  unresponsive: 'bad',
   restarting: 'bad',
   failed: 'bad',
   exited: 'off',
@@ -63,26 +71,76 @@ export const STATUS_TONE = {
   missing: 'off',
 };
 
-export const isUp = (status) => status === 'healthy' || status === 'running' || status === 'starting' || status === 'unhealthy';
+export const isUp = (status) => ['healthy', 'running', 'starting', 'unhealthy', 'unresponsive'].includes(status);
 
-/** Findings about the live stack, worst first. */
-export function findProblems(stack, matched) {
+export const PROBE_LABEL = { http: 'HTTP', https: 'HTTPS', tcp: 'TCP', tls: 'TLS' };
+export const probeName = (p) => `${PROBE_LABEL[p.type] || p.type} ${p.host || ''}:${p.port}${p.path && (p.type === 'http' || p.type === 'https') ? p.path : ''}`;
+
+/** "in 9 hours", "in 12 days", or "3 days ago" for a certificate's expiry. */
+export function certTimeLeft(cert) {
+  const hours = cert.hoursLeft ?? cert.daysLeft * 24;
+  if (hours < 0) return Math.abs(hours) < 48 ? `${Math.abs(hours)} hour${Math.abs(hours) === 1 ? '' : 's'} ago` : `${Math.abs(cert.daysLeft)} days ago`;
+  return hours < 48 ? `in ${hours} hour${hours === 1 ? '' : 's'}` : `in ${cert.daysLeft} days`;
+}
+
+/** 'error', 'warn' or null for one certificate. */
+export function certLevel(cert) {
+  const hours = cert.hoursLeft ?? cert.daysLeft * 24;
+  if (hours < 0) return 'error';
+  const lifetime = cert.lifetimeDays ?? 365;
+  if (lifetime <= 60) {
+    // Short-lived certificates (step-ca, Caddy) renew on their own well before the end.
+    // Only speak up when one is nearly out of time, which means renewal has stopped working.
+    return hours / 24 < lifetime * 0.1 ? 'warn' : null;
+  }
+  if (cert.daysLeft <= 7) return 'error';
+  if (cert.daysLeft <= 30) return 'warn';
+  return null;
+}
+
+/** Certificate findings for one probe result: [{ level, message }]. */
+export function certFindings(result) {
+  const out = [];
+  for (const cert of result?.certs || []) {
+    const level = certLevel(cert);
+    if (!level) continue;
+    const who = cert.role === 'leaf' ? `The certificate on port ${result.port}` : `The ${cert.role} certificate "${cert.name}" behind port ${result.port}`;
+    const hours = cert.hoursLeft ?? cert.daysLeft * 24;
+    if (hours < 0) out.push({ level, message: `${who} expired ${certTimeLeft(cert)}.` });
+    else if ((cert.lifetimeDays ?? 365) <= 60) out.push({ level, message: `${who} expires ${certTimeLeft(cert)} and has not been renewed. Short-lived certificates normally renew on their own.` });
+    else out.push({ level, message: `${who} expires ${certTimeLeft(cert)}.` });
+  }
+  return out;
+}
+
+/** Findings about the live stack, worst first. `checks` is { probes: {id: [...]}, drift: {id: [...]} }. */
+export function findProblems(stack, matched, checks = {}) {
   const out = [];
   const add = (level, service, message) => out.push({ level, service, message });
+  const statusFor = (id) => statusOf(matched[id], checks.probes?.[id]);
   for (const svc of stack?.services || []) {
     const c = matched[svc.id];
-    const status = statusOf(c);
+    const probes = checks.probes?.[svc.id] || [];
+    const status = statusFor(svc.id);
     if (status === 'failed') add('error', svc.id, c.oomKilled ? 'Killed for running out of memory.' : `Crashed with exit code ${c.exitCode}${c.error ? `: ${c.error}` : ''}.`);
     if (status === 'restarting') add('error', svc.id, `Keeps restarting (${c.restartCount} restarts). Check the logs for the startup error.`);
     if (status === 'unhealthy') add('error', svc.id, `Health check is failing${c.healthOutput ? `: ${c.healthOutput}` : '.'}`);
+    if (status === 'unresponsive') {
+      for (const p of probes.filter((x) => x.ok === false)) add('error', svc.id, `The container is running but ${probeName(p)} does not answer: ${p.detail}.`);
+    }
+    if (c && isUp(status)) {
+      for (const p of probes) for (const f of certFindings(p)) add(f.level, svc.id, f.message);
+    }
     if (c && isUp(status) && c.restartCount >= 3) add('warn', svc.id, `Has restarted ${c.restartCount} times since it was created.`);
     if (c && c.memLimit && c.mem && c.mem / c.memLimit > 0.9) add('warn', svc.id, `Using ${Math.round((c.mem / c.memLimit) * 100)}% of its memory limit.`);
     if (c && isUp(status)) {
       for (const d of svc.dependsOn) {
-        const depStatus = statusOf(matched[d.service]);
+        const depStatus = statusFor(d.service);
         if (!isUp(depStatus)) add('warn', svc.id, `Depends on ${d.service}, which is ${STATUS_TEXT[depStatus].toLowerCase()}.`);
       }
     }
+    const drift = checks.drift?.[svc.id] || [];
+    if (c && drift.length) add('warn', svc.id, `Settings changed since this container was created (${drift.map((d) => d.field).join(', ')}). Redeploy to apply them.`);
   }
   const order = { error: 0, warn: 1 };
   return out.sort((a, b) => order[a.level] - order[b.level]);

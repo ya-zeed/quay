@@ -1,3 +1,9 @@
+// Called when the server says the session is missing or expired.
+let onUnauthorized = () => {};
+export const setUnauthorizedHandler = (fn) => {
+  onUnauthorized = fn;
+};
+
 async function request(path, options = {}) {
   let res;
   try {
@@ -6,39 +12,46 @@ async function request(path, options = {}) {
     throw new Error('The Quay server is not answering. Check that it is still running.');
   }
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && !path.startsWith('/api/auth/')) onUnauthorized();
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
 }
 
+// Runs a docker compose route that streams its output; resolves with the exit code.
+async function stream(path, body, onChunk) {
+  const res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!res.ok) {
+    if (res.status === 401) onUnauthorized();
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let all = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const text = decoder.decode(value, { stream: true });
+    all += text;
+    onChunk(text);
+  }
+  const match = all.match(/\[exit (\d+)\]\s*$/);
+  return match ? Number(match[1]) : 1;
+}
+
 export const api = {
+  authStatus: () => request('/api/auth/status'),
+  login: (password) => request('/api/auth/login', { method: 'POST', body: JSON.stringify({ password }) }),
+  logout: () => request('/api/auth/logout', { method: 'POST' }),
   loadStack: () => request('/api/stack'),
   saveStack: (stack) => request('/api/stack', { method: 'PUT', body: JSON.stringify(stack) }),
   runtime: () => request('/api/runtime'),
+  checks: () => request('/api/checks'),
+  metrics: (containerId) => request(`/api/containers/${containerId}/metrics`),
   action: (containerId, action) => request(`/api/containers/${containerId}/${action}`, { method: 'POST' }),
+  removeContainer: (containerId) => request(`/api/containers/${containerId}`, { method: 'DELETE' }),
   importDocker: () => request('/api/import/docker'),
   validate: (yaml, env) => request('/api/validate', { method: 'POST', body: JSON.stringify({ yaml, env }) }),
-  // Streams the output of `docker compose up -d`; resolves with the exit code.
-  async deploy(stack, services, onChunk) {
-    const res = await fetch('/api/deploy', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ stack, services }),
-    });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      throw new Error(data.error || `Deploy failed (${res.status})`);
-    }
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let all = '';
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const text = decoder.decode(value, { stream: true });
-      all += text;
-      onChunk(text);
-    }
-    const match = all.match(/\[exit (\d+)\]\s*$/);
-    return match ? Number(match[1]) : 1;
-  },
+  deploy: (stack, services, options, onChunk) => stream('/api/deploy', { stack, services, ...options }, onChunk),
+  down: (name, volumes, onChunk) => stream('/api/down', { name, volumes }, onChunk),
 };

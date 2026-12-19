@@ -8,11 +8,12 @@
     "dev": "concurrently -k -n api,web \"node --watch server/index.js\" \"vite\"",
     "build": "vite build",
     "start": "node server/index.js",
-    "test": "node --test test/compose.test.js"
+    "test": "node --test test/compose.test.js test/probes.test.js"
   },
   "dependencies": {
     "dockerode": "^4.0.4",
     "express": "^5.1.0",
+    "ws": "^8.23.4",
     "yaml": "^2.7.0"
   },
   "devDependencies": {
@@ -20,6 +21,8 @@
     "@fontsource-variable/red-hat-mono": "^5.1.0",
     "@fontsource-variable/red-hat-text": "^5.1.0",
     "@vitejs/plugin-react": "^4.3.4",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "@xyflow/react": "^12.4.0",
     "concurrently": "^9.1.0",
     "fflate": "^0.8.4",

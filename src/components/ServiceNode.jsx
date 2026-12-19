@@ -38,10 +38,12 @@ function ServiceNode({ id }) {
   const select = useStore((s) => s.select);
   if (!svc) return null;
 
-  const status = statusOf(container);
+  const probes = useStore((s) => s.checks.probes[id]);
+  const drifted = useStore((s) => Boolean(s.checks.drift[id]?.length));
+  const status = statusOf(container, probes);
   const tone = connected ? STATUS_TONE[status] : 'off';
   const up = isUp(status);
-  const label = pending ? `${pending === 'stop' ? 'Stopping' : pending === 'start' ? 'Starting' : 'Restarting'}…` : !loaded ? 'Checking…' : connected ? STATUS_TEXT[status] : 'Docker offline';
+  const label = pending ? `${pending === 'stop' ? 'Stopping' : pending === 'start' ? 'Starting' : pending === 'remove' ? 'Removing' : 'Restarting'}…` : !loaded ? 'Checking…' : connected ? STATUS_TEXT[status] : 'Docker offline';
   const published = svc.ports.filter((p) => p.access !== 'internal' && p.host !== '' && p.host != null);
   const stop = (fn) => (e) => {
     e.stopPropagation();
@@ -65,6 +67,7 @@ function ServiceNode({ id }) {
         <div className="node-row">
           <div className="node-ports">
             {published.length ? published.slice(0, 3).map((p, i) => <span key={i} className="chip">:{p.host}</span>) : <span className="chip chip-quiet">internal</span>}
+            {drifted && container ? <span className="chip chip-warn" title="Settings changed since this container was created. Redeploy to apply them.">changed</span> : null}
           </div>
           {up && container ? (
             <div className="node-stats">

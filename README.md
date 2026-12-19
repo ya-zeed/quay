@@ -39,13 +39,23 @@ Then open http://localhost:4477 on the same machine.
 
 ### From another computer
 
-Quay only answers on the machine it runs on, because whoever can reach it controls
-Docker. To open it from elsewhere, forward the port over SSH and browse to
-http://localhost:4477 locally:
+Without a password, Quay only answers on the machine it runs on, because whoever can
+reach it controls Docker. Two ways to open it from elsewhere:
 
-```bash
-ssh -L 4477:localhost:4477 user@that-machine
-```
+- **SSH tunnel (nothing to configure):** forward the port and browse to
+  http://localhost:4477 locally.
+
+  ```bash
+  ssh -L 4477:localhost:4477 user@that-machine
+  ```
+
+- **Password login:** set `QUAY_PASSWORD` (8 characters or more) and let Quay listen
+  on the network. With Node: `QUAY_PASSWORD=... QUAY_HOST=0.0.0.0 npm start`. With
+  Docker: uncomment the `environment` and `ports` lines in `docker-compose.yml`.
+  Five wrong passwords lock sign-in for a while. Quay itself speaks plain HTTP, so
+  use this on a network you trust or put an HTTPS proxy in front of it.
+
+Quay refuses to listen on the network without a password.
 
 Quay finds Docker on its own (the unix socket on macOS and Linux, the named pipe on
 Windows). Set `DOCKER_HOST` to point it somewhere else.
@@ -62,15 +72,31 @@ Windows). Set `DOCKER_HOST` to point it somewhere else.
   restart loops, failing health checks, broken dependencies and host ports held by
   another container are listed as problems. A toast (and, if you switch on the bell,
   a desktop notification) tells you when a service goes down or recovers.
-- **Activity**: what started, stopped or changed health in the last hour, per service
-  and for the whole stack.
-- **Logs**: live, filterable, downloadable.
-- **Deploy**: runs `docker compose up -d` for the canvas on this machine.
+- **Checks from outside**: Quay calls a service's HTTP, HTTPS, TCP or TLS port itself,
+  so it notices a container that is running but not answering. This covers images
+  with no shell (NanoMDM), where Docker's own health check cannot run. The port has
+  to be published (Public or Local only) for Quay to reach it.
+- **Certificate expiry**: HTTPS and TLS checks read the certificate chain and warn
+  before a certificate expires. Short-lived certificates that renew on their own
+  (step-ca, Caddy) only raise a warning when renewal has clearly stopped.
+- **Drift**: a card is marked "changed" when its settings differ from the container
+  that is actually running, with the differences listed and a button to redeploy.
+- **Activity and history**: what started, stopped or changed health in the last hour,
+  and an hour of CPU, memory and network charts per container. Sampling runs on the
+  server, so the charts survive a page reload.
+- **Logs and terminal**: live, filterable, downloadable logs, and a shell inside any
+  running container that has one.
+- **Deploy and tear down**: `docker compose up -d` for the canvas, with options to
+  pull newer images, rebuild from source or recreate everything; remove one
+  container, or the whole stack (data volumes only when you ask).
+- **HTTPS proxy**: add the proxy service, give it routes (domain and optional path to
+  a service), and Quay writes the Caddyfile. Caddy obtains certificates on its own.
+  In the production export, services behind the proxy stop publishing their own port.
 - **Export compose**: a production file (secrets moved to `.env`, local-only ports
   left out, registry images instead of builds, log rotation) or a local file. Docker
   Compose itself checks the result, and a list of checks shows what to fix first.
-  **Download handoff bundle** gives one zip with `docker-compose.yml`, `.env.example`
-  and `DEPLOY.md`, step-by-step notes for whoever deploys it.
+  **Download handoff bundle** gives one zip with `docker-compose.yml`, `.env.example`,
+  any generated files and `DEPLOY.md`, step-by-step notes for whoever deploys it.
 
 Write `${{postgres.POSTGRES_PASSWORD}}` in a variable to reuse another service's
 value; it is resolved when the file is generated.
@@ -78,11 +104,12 @@ value; it is resolved when the file is generated.
 ## Develop
 
 `npm run dev` runs the server and Vite together (open http://localhost:5173).
-`npm test` runs the converter tests. `node scripts/compose-cli-check.mjs` feeds the
+`npm test` runs the tests. `node scripts/compose-cli-check.mjs` feeds the
 generated files to `docker compose config`.
 
-- `server/` Express server and the Docker Engine client.
-- `shared/` compose converter, deploy notes, templates and status rules, used by
-  server and browser.
+- `server/` Express server, the Docker Engine client, outside checks, metrics
+  sampling, the terminal bridge and the optional login.
+- `shared/` compose converter, drift comparison, deploy notes, templates and status
+  rules, used by server and browser.
 - `src/` the React interface (React Flow canvas).
 - `data/stack.json` the saved canvas. Secret values are stored here in plain text.

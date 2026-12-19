@@ -1,8 +1,8 @@
-import { siAngular, siDocker, siMqtt, siNestjs, siPostgresql, siRedis } from 'simple-icons';
+import { siAngular, siCaddy, siDocker, siMqtt, siNestjs, siPostgresql, siRedis } from 'simple-icons';
 import { ShieldCheck, Smartphone } from 'lucide-react';
 import { KINDS } from '../../shared/templates.js';
 
-const BRAND = { nestjs: siNestjs, angular: siAngular, postgres: siPostgresql, redis: siRedis, mqtt: siMqtt, custom: siDocker };
+const BRAND = { nestjs: siNestjs, angular: siAngular, postgres: siPostgresql, redis: siRedis, mqtt: siMqtt, proxy: siCaddy, custom: siDocker };
 const LUCIDE = { 'step-ca': ShieldCheck, nanomdm: Smartphone };
 
 export default function KindIcon({ kind, size = 18 }) {

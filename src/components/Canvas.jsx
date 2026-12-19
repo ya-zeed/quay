@@ -40,11 +40,17 @@ export default function Canvas() {
   // Fit the view once the cards have been measured, after a load, an import or a tidy-up.
   useEffect(() => {
     if (!initialized || fitVersion === fitted.current) return undefined;
+    const fit = () => flow.fitView({ padding: 0.14, maxZoom: 1, duration: 250 });
     const frame = requestAnimationFrame(() => {
       fitted.current = fitVersion;
-      flow.fitView({ padding: 0.14, maxZoom: 1, duration: 250 });
+      fit();
     });
-    return () => cancelAnimationFrame(frame);
+    // Banners above the canvas can change its height a moment after it appears; fit once more.
+    const again = setTimeout(fit, 400);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(again);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialized, fitVersion]);
 

@@ -8,6 +8,7 @@ export const KINDS = {
   mqtt: { label: 'MQTT broker', color: '#B46BD6', match: /mosquitto|emqx|mqtt|vernemq|hivemq/i },
   'step-ca': { label: 'step-ca', color: '#F2C230', match: /step-ca|smallstep/i },
   nanomdm: { label: 'NanoMDM', color: '#9FB3CC', match: /nanomdm|micromdm/i },
+  proxy: { label: 'HTTPS proxy', color: '#2FC1A6', match: /(^|[\/\s])(caddy|traefik|haproxy|nginx-proxy-manager|nginx-proxy)(:|\s|$)/i },
   custom: { label: 'Service', color: '#5CC8E8', match: null },
 };
 
@@ -26,6 +27,8 @@ const env = (key, value, secret = false) => ({ key, value, secret });
 const port = (host, container, access = 'public', protocol = 'tcp') => ({ host, container, access, protocol, hostIp: '' });
 const vol = (source, target, type = 'volume', readOnly = false) => ({ type, source, target, readOnly });
 const hc = (test, interval = '10s', timeout = '5s', retries = 5, startPeriod = '') => ({ test, interval, timeout, retries, startPeriod });
+// A check Quay makes from outside the container: http, https, tcp, or tls (certificate only).
+const probe = (type, portNumber, path = '') => ({ type, port: String(portNumber), path });
 
 export function blankService(id, kind = 'custom') {
   return {
@@ -41,6 +44,8 @@ export function blankService(id, kind = 'custom') {
     healthcheck: null,
     dependsOn: [],
     resources: { cpus: '', memory: '' },
+    probes: [],
+    routes: [],
     extra: {},
     position: { x: 0, y: 0 },
   };
@@ -80,6 +85,7 @@ const TEMPLATES = {
       vol('mosquitto-data', '/mosquitto/data'),
     ],
     healthcheck: hc("mosquitto_sub -h 127.0.0.1 -t '$$SYS/broker/uptime' -C 1 -W 3 >/dev/null || exit 1", '15s', '5s', 5),
+    probes: [probe('tcp', 1883)],
   }),
   'step-ca': () => ({
     source: { type: 'image', image: 'smallstep/step-ca:0.28.1', context: '', dockerfile: '', target: '' },
@@ -92,6 +98,8 @@ const TEMPLATES = {
     ports: [port(9000, 9000, 'dev')],
     volumes: [vol('step-ca-data', '/home/step')],
     healthcheck: hc('step ca health 2>/dev/null | grep -q "^ok"', '15s', '5s', 5, '20s'),
+    // Also watches the CA's certificate chain for expiry.
+    probes: [probe('https', 9000, '/health')],
   }),
   nanomdm: () => ({
     source: { type: 'image', image: 'ghcr.io/micromdm/nanomdm:v0.8.0', context: '', dockerfile: '', target: '' },
@@ -103,7 +111,21 @@ const TEMPLATES = {
     ports: [port(9002, 9000)],
     volumes: [vol('./nanomdm/certs', '/app/certs', 'bind', true)],
     // The NanoMDM image has no shell, so Docker cannot run a health command inside it.
+    // Quay checks it from outside instead.
     healthcheck: null,
+    probes: [probe('http', 9000, '/version')],
+  }),
+  proxy: () => ({
+    source: { type: 'image', image: 'caddy:2.8-alpine', context: '', dockerfile: '', target: '' },
+    ports: [port(80, 80), port(443, 443)],
+    volumes: [
+      // Quay writes this file from the routes below.
+      { ...vol('./Caddyfile', '/etc/caddy/Caddyfile', 'bind', true), generated: 'Caddyfile' },
+      vol('caddy-data', '/data'),
+      vol('caddy-config', '/config'),
+    ],
+    healthcheck: hc('wget -qO- http://127.0.0.1:2019/config/ >/dev/null || exit 1', '30s', '5s', 3),
+    routes: [],
   }),
   custom: () => ({}),
 };
@@ -117,7 +139,7 @@ export function uniqueId(base, taken) {
 }
 
 export function createService(kind, takenIds = [], preferredId) {
-  const defaults = { nestjs: 'api', angular: 'web', postgres: 'postgres', redis: 'redis', mqtt: 'mqtt', 'step-ca': 'step-ca', nanomdm: 'nanomdm', custom: 'service' };
+  const defaults = { nestjs: 'api', angular: 'web', postgres: 'postgres', redis: 'redis', mqtt: 'mqtt', 'step-ca': 'step-ca', nanomdm: 'nanomdm', proxy: 'proxy', custom: 'service' };
   const id = uniqueId(preferredId || defaults[kind] || 'service', takenIds);
   return { ...blankService(id, kind), ...(TEMPLATES[kind] || TEMPLATES.custom)(id) };
 }

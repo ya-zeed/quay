@@ -6,7 +6,10 @@ import { api } from '../api.js';
 import { useStore } from '../store.js';
 import Dialog from './Dialog.jsx';
 
-export default function DeployDialog({ services }) {
+export default function DeployDialog({ services, mode = 'deploy' }) {
+  const down = mode === 'down';
+  const [options, setOptions] = useState({ pull: false, build: false, recreate: false });
+  const [dropVolumes, setDropVolumes] = useState(false);
   const stack = useStore((s) => s.stack);
   const docker = useStore((s) => s.runtime.docker);
   const matched = useStore((s) => s.matched);
@@ -24,7 +27,7 @@ export default function DeployDialog({ services }) {
     () => buildCompose(stack, { mode: 'local', externalizeSecrets: false }).issues.filter((i) => i.level === 'error'),
     [stack],
   );
-  const needsFolder = targets.some((s) => s.source.type === 'build' || s.volumes.some((v) => v.type === 'bind' && /^\.{1,2}(\/|$)/.test(v.source || '')));
+  const needsFolder = targets.some((s) => s.source.type === 'build' || s.volumes.some((v) => v.type === 'bind' && !v.generated && /^\.{1,2}(\/|$)/.test(v.source || '')));
   const nameOk = /^[a-z0-9][a-z0-9_-]*$/.test(stack.name || '');
   const recreated = targets.filter((s) => matched[s.id]).length;
   const containers = useStore((s) => s.runtime.containers);
@@ -44,7 +47,10 @@ export default function DeployDialog({ services }) {
     setOutput('');
     setError('');
     try {
-      const code = await api.deploy({ ...stack, projectDir: dir.trim() }, services || null, (chunk) => setOutput((o) => o + chunk));
+      const onChunk = (chunk) => setOutput((o) => o + chunk);
+      const code = down
+        ? await api.down(stack.name, dropVolumes, onChunk)
+        : await api.deploy({ ...stack, projectDir: dir.trim() }, services || null, options, onChunk);
       setPhase(code === 0 ? 'done' : 'failed');
     } catch (err) {
       setError(err.message);
@@ -54,6 +60,52 @@ export default function DeployDialog({ services }) {
   };
 
   const busy = phase === 'running';
+  const builds = targets.some((s) => s.source.type === 'build');
+  const ownContainers = stack.services.filter((s) => matched[s.id]?.project === stack.name).length;
+
+  if (down) {
+    return (
+      <Dialog
+        title="Remove the stack's containers"
+        size="lg"
+        onClose={() => !busy && closeDialog()}
+        footer={(
+          <>
+            <span className="spacer" />
+            <button type="button" className="btn" disabled={busy} onClick={closeDialog}>{phase === 'done' ? 'Close' : 'Cancel'}</button>
+            {phase !== 'done' ? (
+              <button type="button" className="btn btn-danger" disabled={busy || !docker.connected || !nameOk} onClick={run}>
+                {busy ? 'Removing…' : dropVolumes ? 'Remove containers and data' : 'Remove containers'}
+              </button>
+            ) : null}
+          </>
+        )}
+      >
+        {phase === 'ready' ? (
+          <div className="deploy-intro">
+            <p>
+              Runs <span className="mono">docker compose down</span> for the project <span className="mono">{stack.name || '(unnamed)'}</span>: its containers stop and are deleted, along with
+              its network. The canvas stays as it is, so Deploy brings everything back.
+            </p>
+            {!ownContainers ? <p className="finding finding-warn">No container on the canvas belongs to the project {stack.name}. Containers imported from another project are not touched by this.</p> : null}
+            <label className="check">
+              <input type="checkbox" checked={dropVolumes} onChange={(e) => setDropVolumes(e.target.checked)} />
+              <span>Also delete the data volumes<small>Databases and anything else stored in named volumes is erased. This cannot be undone.</small></span>
+            </label>
+            {!docker.connected ? <p className="finding finding-error">{docker.error || 'Docker is not running.'}</p> : null}
+          </div>
+        ) : (
+          <>
+            {error ? <p className="finding finding-error">{error}</p> : null}
+            {phase === 'done' ? <p className="finding finding-ok">Removed. Deploy the stack to create the containers again.</p> : null}
+            {phase === 'failed' && !error ? <p className="finding finding-error">Compose stopped with an error. The last lines below say why.</p> : null}
+            <pre className="code deploy-output" ref={pre} tabIndex={0}>{output || 'Starting…'}</pre>
+          </>
+        )}
+      </Dialog>
+    );
+  }
+
   return (
     <Dialog
       title={services?.length ? `Deploy ${services.join(', ')}` : 'Deploy the stack on this machine'}
@@ -91,6 +143,22 @@ export default function DeployDialog({ services }) {
           {!docker.connected ? <p className="finding finding-error">{docker.error || 'Docker is not running.'}</p> : null}
           {!nameOk ? <p className="finding finding-error">Give the stack a name made of lowercase letters, digits, dashes or underscores.</p> : null}
           {errors.map((e, i) => <p key={i} className="finding finding-error"><span className="mono">{e.service}</span> {e.message}</p>)}
+          <div className="options">
+            <label className="check">
+              <input type="checkbox" checked={options.pull} onChange={(e) => setOptions((o) => ({ ...o, pull: e.target.checked }))} />
+              <span>Pull newer images first<small>Checks the registry for a newer build of each image tag before starting.</small></span>
+            </label>
+            {builds ? (
+              <label className="check">
+                <input type="checkbox" checked={options.build} onChange={(e) => setOptions((o) => ({ ...o, build: e.target.checked }))} />
+                <span>Rebuild from source<small>Builds the images again even if they already exist, to pick up code changes.</small></span>
+              </label>
+            ) : null}
+            <label className="check">
+              <input type="checkbox" checked={options.recreate} onChange={(e) => setOptions((o) => ({ ...o, recreate: e.target.checked }))} />
+              <span>Recreate even if nothing changed<small>Replaces every container, which restarts them all.</small></span>
+            </label>
+          </div>
           <label className="field field-wide">
             <span className="field-label">Project folder</span>
             <input className="input mono" value={dir} onChange={(e) => setDir(e.target.value)} onBlur={() => setStackField('projectDir', dir.trim())} placeholder="/Users/you/projects/my-stack" spellCheck={false} />

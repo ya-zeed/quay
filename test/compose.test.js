@@ -175,3 +175,105 @@ test('finds host ports held by other containers and describes docker events', as
   assert.equal(all[1].tone, 'bad');
   assert.equal(activityFor(stack, matched, events, 'api-1').length, 1);
 });
+
+test('drift lists what differs between the canvas and a running container', async () => {
+  const { findDrift, shellSplit } = await import('../shared/drift.js');
+  assert.deepEqual(shellSplit(`node dist/main.js --name "two words" 'it''s' a\\ b`), ['node', 'dist/main.js', '--name', 'two words', 'its', 'a b']);
+  const svc = { source: { type: 'image' } };
+  const expected = {
+    image: 'redis:7-alpine',
+    restart: 'unless-stopped',
+    command: 'redis-server --appendonly yes',
+    environment: { MODE: 'one', PRICE: 'a$$b', FROM_HOST: '${HOSTNAME}' },
+    ports: ['127.0.0.1:6379:6379', '9000'],
+    volumes: ['data:/data', './conf:/etc/redis:ro'],
+  };
+  const actual = {
+    image: 'redis:7-alpine',
+    restart: 'unless-stopped',
+    cmd: ['redis-server', '--appendonly', 'yes'],
+    env: { MODE: 'one', PRICE: 'a$b', PATH: '/usr/bin', FROM_HOST: 'whatever' },
+    ports: [{ hostIp: '127.0.0.1', host: '6379', container: '6379', protocol: 'tcp' }, { hostIp: '', host: '', container: '9000', protocol: 'tcp' }],
+    mounts: ['/data', '/etc/redis'],
+  };
+  assert.deepEqual(findDrift(expected, actual, svc), []);
+
+  const changed = findDrift(
+    { ...expected, image: 'redis:8', restart: 'always', command: 'redis-server', environment: { MODE: 'two', NEW: 'x' }, ports: ['6380:6379'], volumes: ['data:/data', 'more:/more'] },
+    actual,
+    svc,
+  );
+  assert.deepEqual(changed.map((d) => d.field), ['image', 'variables', 'ports', 'command', 'restart', 'storage']);
+  assert.match(changed[1].detail, /MODE, NEW/);
+  // A service built from source gets its image name from compose, so the name is not compared.
+  const built = { image: 'registry/x:1', restart: 'unless-stopped', ports: ['127.0.0.1:6379:6379'] };
+  assert.deepEqual(findDrift(built, { ...actual, image: 'stack-api' }, { source: { type: 'build' } }), []);
+});
+
+test('proxy routes produce a Caddyfile and take web ports off the host in production', async () => {
+  const { createService } = await import('../shared/templates.js');
+  const { buildCaddyfile } = await import('../shared/compose.js');
+  const stack = starterStack();
+  const proxy = createService('proxy', stack.services.map((s) => s.id));
+  proxy.routes = [
+    { host: 'app.example.com', path: '', service: 'web', port: '80' },
+    { host: 'app.example.com', path: '/api', service: 'api-1', port: '3000' },
+    { host: 'mdm.office.lan', path: '/', service: 'nanomdm', port: '9000' },
+  ];
+  stack.services.push(proxy);
+
+  const caddy = buildCaddyfile(proxy);
+  assert.match(caddy, /app\.example\.com \{\n\tencode zstd gzip\n\thandle \/api\/\* \{\n\t\treverse_proxy api-1:3000\n\t\}\n\thandle \{\n\t\treverse_proxy web:80\n\t\}\n\}/);
+  assert.match(caddy, /mdm\.office\.lan \{\n\ttls internal\n\tencode zstd gzip\n\treverse_proxy nanomdm:9000\n\}/);
+
+  const prod = buildCompose(stack);
+  const doc = YAML.parse(prod.yaml);
+  assert.deepEqual(doc.services.proxy.ports, ['80:80', '443:443']);
+  assert.equal(doc.services.web.ports, undefined);
+  assert.deepEqual(doc.services.web.expose, ['80']);
+  assert.equal(doc.services['api-1'].ports, undefined);
+  assert.deepEqual(doc.services.mqtt.ports, ['1883:1883']);
+  assert.equal(doc.services.proxy.depends_on.web.condition, 'service_started');
+  assert.ok(doc.services.proxy.volumes.includes('./Caddyfile:/etc/caddy/Caddyfile:ro'));
+  assert.deepEqual(prod.extraFiles.map((f) => f.name), ['Caddyfile']);
+  assert.ok(prod.issues.some((i) => /placeholder domain/.test(i.message)));
+
+  const open = YAML.parse(buildCompose(stack, { proxyOnly: false }).yaml);
+  assert.deepEqual(open.services.web.ports, ['8080:80']);
+  const local = YAML.parse(buildCompose(stack, { mode: 'local', externalizeSecrets: false, generatedDir: '/tmp/deploy/x' }).yaml);
+  assert.ok(local.services.proxy.volumes.includes('/tmp/deploy/x/Caddyfile:/etc/caddy/Caddyfile:ro'));
+  assert.deepEqual(local.services.web.ports, ['8080:80']);
+});
+
+test('probes change status and certificates raise findings before they expire', async () => {
+  const { statusOf, findProblems, certFindings } = await import('../shared/runtime.js');
+  const old = new Date(Date.now() - 3600000).toISOString();
+  const running = { id: 'n', name: 'nanomdm', state: 'running', health: null, startedAt: old, restartCount: 0, ports: [] };
+  assert.equal(statusOf(running), 'running');
+  assert.equal(statusOf(running, [{ ok: true }]), 'healthy');
+  assert.equal(statusOf(running, [{ ok: null }]), 'running');
+  assert.equal(statusOf(running, [{ ok: true }, { ok: false }]), 'unresponsive');
+  assert.equal(statusOf({ ...running, startedAt: new Date().toISOString() }, [{ ok: false }]), 'starting');
+  assert.equal(statusOf({ ...running, health: 'unhealthy' }, [{ ok: true }]), 'unhealthy');
+
+  const cert = (daysLeft, role = 'leaf', lifetimeDays = 365) => ({ role, name: 'Internal CA', daysLeft, hoursLeft: daysLeft * 24, lifetimeDays, expires: '2027-01-01T00:00:00.000Z' });
+  assert.deepEqual(certFindings({ port: '9000', certs: [cert(200)] }), []);
+  assert.equal(certFindings({ port: '9000', certs: [cert(20, 'intermediate')] })[0].level, 'warn');
+  assert.equal(certFindings({ port: '9000', certs: [cert(3)] })[0].level, 'error');
+  assert.match(certFindings({ port: '9000', certs: [cert(-2)] })[0].message, /expired 2 days ago/);
+  // step-ca issues 24-hour certificates that renew on their own: 9 hours left is normal,
+  // one hour left means renewal stopped.
+  const shortLived = (hoursLeft) => ({ role: 'leaf', name: 'step-ca', daysLeft: 0, hoursLeft, lifetimeDays: 1, expires: '2027-01-01T00:00:00.000Z' });
+  assert.deepEqual(certFindings({ port: '9000', certs: [shortLived(9)] }), []);
+  assert.match(certFindings({ port: '9000', certs: [shortLived(1)] })[0].message, /in 1 hour and has not been renewed/);
+  assert.equal(certFindings({ port: '9000', certs: [shortLived(-1)] })[0].level, 'error');
+
+  const stack = starterStack();
+  const matched = { nanomdm: running };
+  const problems = findProblems(stack, matched, {
+    probes: { nanomdm: [{ type: 'http', port: '9000', path: '/version', ok: false, detail: 'connection refused' }] },
+    drift: { nanomdm: [{ field: 'image', detail: 'x' }] },
+  });
+  assert.match(problems[0].message, /HTTP :9000\/version does not answer: connection refused/);
+  assert.ok(problems.some((p) => /Redeploy to apply/.test(p.message)));
+});

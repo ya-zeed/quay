@@ -34,6 +34,7 @@ export function buildHandoff(stack, options, built) {
     add('| `.env.example` | Every secret the stack needs, values blank. Copy to `.env` and fill in. |');
     add('| `.env` | Not in this bundle. Create it on the server; never commit it. |');
   }
+  for (const f of built.extraFiles || []) add(`| \`${f.name}\` | Generated configuration. Keep it next to \`docker-compose.yml\`. |`);
   add('');
 
   add('## Before the first start', '');
@@ -60,7 +61,7 @@ export function buildHandoff(stack, options, built) {
 
   const binds = [];
   for (const svc of stack.services) {
-    for (const v of svc.volumes) if (!v.raw && v.type === 'bind' && v.source) binds.push(`\`${v.source}\` → \`${v.target}\` in ${svc.id}${v.readOnly ? ' (read-only)' : ''}`);
+    for (const v of svc.volumes) if (!v.raw && v.type === 'bind' && v.source && !v.generated) binds.push(`\`${v.source}\` → \`${v.target}\` in ${svc.id}${v.readOnly ? ' (read-only)' : ''}`);
   }
   if (binds.length) {
     add(`${step++}. Put these files or folders on the server. Relative paths start from the folder that holds \`docker-compose.yml\`:`, '');
@@ -76,6 +77,13 @@ export function buildHandoff(stack, options, built) {
     add('');
   } else {
     add(`${step++}. No ports are published on the host. Put a reverse proxy on the same Docker network to expose the stack.`, '');
+  }
+
+  const domains = [...new Set(stack.services.flatMap((svc) => (svc.routes || []).filter((r) => r.host && r.service && r.port).map((r) => r.host)))];
+  if (domains.length) {
+    add(`${step++}. Point these domains at the server (DNS A or AAAA record). The proxy requests HTTPS certificates for them on first start, which needs ports 80 and 443 reachable from the internet:`, '');
+    domains.forEach((d) => add(`   - \`${d}\``));
+    add('');
   }
 
   add('## Start', '', '```bash');
