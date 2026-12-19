@@ -1,0 +1,507 @@
+import { useEffect, useMemo, useState } from 'react';
+import YAML from 'yaml';
+import { ClipboardPaste, Eye, EyeOff, Link2, Lock, LockOpen, Maximize2, Minimize2, Play, Plus, Rocket, RotateCw, Square, Trash2, X } from 'lucide-react';
+import { KINDS } from '../../shared/templates.js';
+import { looksSecret } from '../../shared/compose.js';
+import { STATUS_TEXT, STATUS_TONE, findProblems, isUp, statusOf } from '../../shared/runtime.js';
+import { useStore } from '../store.js';
+import { bytes, percent, since } from '../format.js';
+import KindIcon from './KindIcon.jsx';
+import LogsPanel from './LogsPanel.jsx';
+
+const TABS = [
+  ['overview', 'Overview'],
+  ['variables', 'Variables'],
+  ['settings', 'Settings'],
+  ['logs', 'Logs'],
+];
+
+function Field({ label, hint, children, wide }) {
+  return (
+    <label className={`field${wide ? ' field-wide' : ''}`}>
+      <span className="field-label">{label}</span>
+      {children}
+      {hint ? <span className="field-hint">{hint}</span> : null}
+    </label>
+  );
+}
+
+// A text input that commits on blur or Enter, so half-typed values never reach the stack.
+function Commit({ value, onCommit, mono, ...rest }) {
+  const [draft, setDraft] = useState(value ?? '');
+  useEffect(() => setDraft(value ?? ''), [value]);
+  return (
+    <input
+      {...rest}
+      className={`input${mono ? ' mono' : ''}`}
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => draft !== (value ?? '') && onCommit(draft)}
+      onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+      spellCheck={false}
+      autoComplete="off"
+    />
+  );
+}
+
+function Overview({ svc }) {
+  const stack = useStore((s) => s.stack);
+  const matched = useStore((s) => s.matched);
+  const docker = useStore((s) => s.runtime.docker);
+  const pending = useStore((s) => s.pending[svc.id]);
+  const act = useStore((s) => s.act);
+  const select = useStore((s) => s.select);
+  const openDialog = useStore((s) => s.openDialog);
+  const c = matched[svc.id];
+  const status = statusOf(c);
+  const up = isUp(status);
+  const problems = useMemo(() => findProblems(stack, matched).filter((p) => p.service === svc.id), [stack, matched, svc.id]);
+  const usedBy = stack.services.filter((s) => s.dependsOn.some((d) => d.service === svc.id));
+
+  return (
+    <div className="pane">
+      <section className={`status-card tone-${docker.connected ? STATUS_TONE[status] : 'off'}`}>
+        <div className="status-main">
+          <i className="lamp lamp-lg" />
+          <div>
+            <strong>{docker.connected ? STATUS_TEXT[status] : 'Docker offline'}</strong>
+            <span>
+              {!docker.connected
+                ? 'Start Docker to see this service.'
+                : up
+                  ? `Up for ${since(c.startedAt)}`
+                  : c
+                    ? `Stopped ${since(c.finishedAt)} ago, exit code ${c.exitCode}`
+                    : 'No container exists for this service yet.'}
+            </span>
+          </div>
+        </div>
+        {docker.connected ? (
+          <div className="btn-row">
+            {c ? (
+              <>
+                {up ? (
+                  <button type="button" className="btn" disabled={Boolean(pending)} onClick={() => act(svc.id, 'stop')}><Square size={14} />Stop</button>
+                ) : (
+                  <button type="button" className="btn" disabled={Boolean(pending)} onClick={() => act(svc.id, 'start')}><Play size={14} />Start</button>
+                )}
+                <button type="button" className="btn" disabled={Boolean(pending)} onClick={() => act(svc.id, 'restart')}><RotateCw size={14} />Restart</button>
+              </>
+            ) : null}
+            <button type="button" className="btn" onClick={() => openDialog({ type: 'deploy', services: [svc.id] })}>
+              <Rocket size={14} />{c ? 'Redeploy' : 'Deploy'}
+            </button>
+          </div>
+        ) : null}
+      </section>
+
+      {problems.length ? (
+        <section className="findings">
+          {problems.map((p, i) => (
+            <p key={i} className={`finding finding-${p.level}`}>{p.message}</p>
+          ))}
+        </section>
+      ) : null}
+
+      {c ? (
+        <section>
+          <h3>Container</h3>
+          <dl className="facts">
+            <dt>Name</dt><dd className="mono">{c.name}</dd>
+            <dt>Image</dt><dd className="mono">{c.image}</dd>
+            {up ? (<><dt>CPU</dt><dd>{percent(c.cpu)}</dd></>) : null}
+            {up ? (<><dt>Memory</dt><dd>{bytes(c.mem)}{c.memLimit ? ` of ${bytes(c.memLimit)}` : ''}</dd></>) : null}
+            <dt>Restarts</dt><dd>{c.restartCount}</dd>
+            {c.health ? (<><dt>Health check</dt><dd>{c.health}</dd></>) : null}
+            {c.project ? (<><dt>Compose project</dt><dd className="mono">{c.project}</dd></>) : null}
+          </dl>
+        </section>
+      ) : null}
+
+      <section>
+        <h3>Addresses</h3>
+        {svc.ports.length ? (
+          <ul className="addresses">
+            {svc.ports.map((p, i) => (
+              <li key={i}>
+                {p.access !== 'internal' && p.host ? (
+                  <a href={`http://localhost:${p.host}`} target="_blank" rel="noreferrer" className="mono">localhost:{p.host}</a>
+                ) : (
+                  <span className="mono muted">not published</span>
+                )}
+                <span className="mono muted">{svc.id}:{p.container}</span>
+                <span className="tag">{p.access === 'public' ? 'Public' : p.access === 'dev' ? 'Local only' : 'Internal'}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="muted">This service publishes no ports. Other services reach it by its name, <span className="mono">{svc.id}</span>.</p>
+        )}
+      </section>
+
+      <section>
+        <h3>Links</h3>
+        <div className="links">
+          <span className="muted">Depends on</span>
+          <div>
+            {svc.dependsOn.length ? svc.dependsOn.map((d) => (
+              <button type="button" key={d.service} className="chip chip-btn" onClick={() => select(d.service)}>{d.service}</button>
+            )) : <span className="muted">nothing</span>}
+          </div>
+          <span className="muted">Used by</span>
+          <div>
+            {usedBy.length ? usedBy.map((s) => (
+              <button type="button" key={s.id} className="chip chip-btn" onClick={() => select(s.id)}>{s.id}</button>
+            )) : <span className="muted">nothing</span>}
+          </div>
+        </div>
+        <p className="field-hint">Drag from the right edge of a service to the one it depends on. Select a line and press Delete to remove it.</p>
+      </section>
+    </div>
+  );
+}
+
+function Variables({ svc }) {
+  const stack = useStore((s) => s.stack);
+  const updateService = useStore((s) => s.updateService);
+  const [revealed, setRevealed] = useState({});
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteText, setPasteText] = useState('');
+  const [refOpen, setRefOpen] = useState(false);
+  const update = (fn) => updateService(svc.id, fn);
+  const others = stack.services.filter((s) => s.id !== svc.id && s.env.some((e) => e.key));
+
+  const applyPaste = () => {
+    const rows = [];
+    for (const line of pasteText.split('\n')) {
+      const t = line.trim();
+      if (!t || t.startsWith('#')) continue;
+      const i = t.indexOf('=');
+      if (i < 1) continue;
+      const key = t.slice(0, i).replace(/^export\s+/, '').trim();
+      let value = t.slice(i + 1).trim();
+      if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
+      rows.push({ key, value: value.replace(/\$(?!\{)/g, '$$$$'), secret: looksSecret(key, value) });
+    }
+    update((s) => {
+      for (const r of rows) {
+        const existing = s.env.find((e) => e.key === r.key);
+        if (existing) Object.assign(existing, r);
+        else s.env.push(r);
+      }
+    });
+    setPasteText('');
+    setPasteOpen(false);
+  };
+
+  return (
+    <div className="pane">
+      {svc.env.length ? (
+        <div className="env-table">
+          {svc.env.map((e, i) => (
+            <div className="env-row" key={i}>
+              <Commit mono value={e.key} placeholder="NAME" aria-label="Variable name" onCommit={(v) => update((s) => { s.env[i].key = v.trim(); })} />
+              <Commit
+                mono
+                value={e.value}
+                placeholder="value"
+                aria-label={`Value of ${e.key || 'variable'}`}
+                type={e.secret && !revealed[i] ? 'password' : 'text'}
+                onCommit={(v) => update((s) => { s.env[i].value = v; })}
+              />
+              {e.secret ? (
+                <button type="button" className="icon-btn" title={revealed[i] ? 'Hide value' : 'Show value'} onClick={() => setRevealed((r) => ({ ...r, [i]: !r[i] }))}>
+                  {revealed[i] ? <EyeOff size={14} /> : <Eye size={14} />}
+                </button>
+              ) : <span className="icon-gap" />}
+              <button
+                type="button"
+                className={`icon-btn${e.secret ? ' is-on' : ''}`}
+                title={e.secret ? 'Secret: kept out of the production file. Click to make it a plain value.' : 'Plain value. Click to mark it as a secret.'}
+                aria-pressed={e.secret}
+                onClick={() => update((s) => { s.env[i].secret = !s.env[i].secret; })}
+              >
+                {e.secret ? <Lock size={14} /> : <LockOpen size={14} />}
+              </button>
+              <button type="button" className="icon-btn" title="Remove variable" onClick={() => update((s) => { s.env.splice(i, 1); })}><Trash2 size={14} /></button>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="empty">No variables yet. Add one, or paste the contents of a .env file.</p>
+      )}
+
+      <div className="btn-row">
+        <button type="button" className="btn" onClick={() => update((s) => { s.env.push({ key: '', value: '', secret: false }); })}><Plus size={14} />Add variable</button>
+        <button type="button" className="btn" onClick={() => setPasteOpen((v) => !v)}><ClipboardPaste size={14} />Paste .env</button>
+        {others.length ? <button type="button" className="btn" onClick={() => setRefOpen((v) => !v)}><Link2 size={14} />Use a value from another service</button> : null}
+      </div>
+
+      {pasteOpen ? (
+        <div className="subpanel">
+          <textarea className="input mono" rows={6} placeholder={'DATABASE_URL=postgres://…\nJWT_SECRET=…'} value={pasteText} onChange={(e) => setPasteText(e.target.value)} spellCheck={false} />
+          <div className="btn-row">
+            <button type="button" className="btn btn-primary" onClick={applyPaste} disabled={!pasteText.trim()}>Add variables</button>
+            <button type="button" className="btn" onClick={() => setPasteOpen(false)}>Cancel</button>
+          </div>
+        </div>
+      ) : null}
+
+      {refOpen ? (
+        <div className="subpanel">
+          {others.map((o) => (
+            <div key={o.id} className="ref-group">
+              <span className="muted">{o.id}</span>
+              <div>
+                {o.env.filter((e) => e.key).map((e) => (
+                  <button
+                    type="button"
+                    key={e.key}
+                    className="chip chip-btn mono"
+                    onClick={() => {
+                      update((s) => { s.env.push({ key: e.key, value: `\${{${o.id}.${e.key}}}`, secret: e.secret }); });
+                      setRefOpen(false);
+                    }}
+                  >
+                    {e.key}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      <p className="field-hint">
+        Write <span className="mono">{'${{postgres.POSTGRES_PASSWORD}}'}</span> inside a value to reuse another service's variable. Values marked as secret
+        are written to <span className="mono">.env</span> instead of the production compose file.
+      </p>
+    </div>
+  );
+}
+
+function Settings({ svc }) {
+  const updateService = useStore((s) => s.updateService);
+  const renameService = useStore((s) => s.renameService);
+  const removeService = useStore((s) => s.removeService);
+  const notify = useStore((s) => s.notify);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [extraText, setExtraText] = useState('');
+  const [extraError, setExtraError] = useState('');
+  const update = (fn) => updateService(svc.id, fn);
+  const src = svc.source;
+  const h = svc.healthcheck;
+
+  useEffect(() => {
+    setExtraText(Object.keys(svc.extra || {}).length ? YAML.stringify(svc.extra, { lineWidth: 0 }).trimEnd() : '');
+    setExtraError('');
+    setConfirmRemove(false);
+  }, [svc.id, svc.extra]);
+
+  const commitExtra = () => {
+    try {
+      const parsed = extraText.trim() ? YAML.parse(extraText) : {};
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Write compose keys, for example "networks: [backend]".');
+      setExtraError('');
+      update((s) => { s.extra = parsed; });
+    } catch (err) {
+      setExtraError(err.message.split('\n')[0]);
+    }
+  };
+
+  return (
+    <div className="pane">
+      <section className="grid2">
+        <Field label="Name" hint="Other services reach this one at this hostname.">
+          <Commit mono value={svc.id} onCommit={(v) => { const err = renameService(svc.id, v); if (err) notify(err, 'bad'); }} />
+        </Field>
+        <Field label="Type">
+          <select className="input" value={svc.kind} onChange={(e) => update((s) => { s.kind = e.target.value; })}>
+            {Object.entries(KINDS).map(([k, def]) => <option key={k} value={k}>{def.label}</option>)}
+          </select>
+        </Field>
+      </section>
+
+      <section>
+        <h3>Source</h3>
+        <div className="segmented" role="radiogroup" aria-label="Source">
+          <button type="button" role="radio" aria-checked={src.type !== 'build'} className={src.type !== 'build' ? 'is-on' : ''} onClick={() => update((s) => { s.source.type = 'image'; })}>Docker image</button>
+          <button type="button" role="radio" aria-checked={src.type === 'build'} className={src.type === 'build' ? 'is-on' : ''} onClick={() => update((s) => { s.source.type = 'build'; })}>Build from a Dockerfile</button>
+        </div>
+        {src.type === 'build' ? (
+          <div className="grid2">
+            <Field label="Folder" hint="Relative to the project folder.">
+              <Commit mono value={src.context} placeholder="./backend" onCommit={(v) => update((s) => { s.source.context = v; })} />
+            </Field>
+            <Field label="Dockerfile">
+              <Commit mono value={src.dockerfile} placeholder="Dockerfile" onCommit={(v) => update((s) => { s.source.dockerfile = v; })} />
+            </Field>
+            <Field label="Build stage">
+              <Commit mono value={src.target} placeholder="optional" onCommit={(v) => update((s) => { s.source.target = v; })} />
+            </Field>
+            <Field label="Registry image" hint="What production pulls instead of building.">
+              <Commit mono value={src.image} placeholder="registry.example.com/api:1.0.0" onCommit={(v) => update((s) => { s.source.image = v.trim(); })} />
+            </Field>
+          </div>
+        ) : (
+          <Field label="Image" wide>
+            <Commit mono value={src.image} placeholder="postgres:16-alpine" onCommit={(v) => update((s) => { s.source.image = v.trim(); })} />
+          </Field>
+        )}
+      </section>
+
+      <section className="grid2">
+        <Field label="Start command" hint="Leave empty to use the image's own.">
+          <Commit mono value={svc.command} placeholder="node dist/main.js" onCommit={(v) => update((s) => { s.command = v; })} />
+        </Field>
+        <Field label="After a crash or reboot">
+          <select className="input" value={svc.restart || 'no'} onChange={(e) => update((s) => { s.restart = e.target.value === 'no' ? '' : e.target.value; })}>
+            <option value="unless-stopped">Restart unless I stopped it</option>
+            <option value="always">Always restart</option>
+            <option value="on-failure">Restart only after a crash</option>
+            <option value="no">Stay down</option>
+          </select>
+        </Field>
+      </section>
+
+      <section>
+        <h3>Ports</h3>
+        {svc.ports.map((p, i) => (
+          <div className="port-row" key={i}>
+            <Commit mono value={p.host} placeholder="host" aria-label="Host port" inputMode="numeric" onCommit={(v) => update((s) => { s.ports[i].host = v.trim(); if (v.trim() === '') s.ports[i].access = 'internal'; })} />
+            <span className="muted">→</span>
+            <Commit mono value={p.container} placeholder="container" aria-label="Container port" inputMode="numeric" onCommit={(v) => update((s) => { s.ports[i].container = v.trim(); })} />
+            <select className="input" aria-label="Protocol" value={p.protocol || 'tcp'} onChange={(e) => update((s) => { s.ports[i].protocol = e.target.value; })}>
+              <option value="tcp">TCP</option>
+              <option value="udp">UDP</option>
+            </select>
+            <select className="input" aria-label="Who can reach this port" value={p.access} onChange={(e) => update((s) => { s.ports[i].access = e.target.value; })}>
+              <option value="public">Public</option>
+              <option value="dev">Local only</option>
+              <option value="internal">Internal</option>
+            </select>
+            <button type="button" className="icon-btn" title="Remove port" onClick={() => update((s) => { s.ports.splice(i, 1); })}><Trash2 size={14} /></button>
+          </div>
+        ))}
+        <button type="button" className="btn" onClick={() => update((s) => { s.ports.push({ host: '', container: '', protocol: 'tcp', hostIp: '', access: 'public' }); })}><Plus size={14} />Add port</button>
+        <p className="field-hint">Public ports are published everywhere. Local only ports are published on this machine but not in the production file. Internal ports are reachable only by other services.</p>
+      </section>
+
+      <section>
+        <h3>Storage</h3>
+        {svc.volumes.map((v, i) => v.raw ? (
+          <div className="vol-row" key={i}>
+            <span className="mono muted vol-raw">{typeof v.raw === 'string' ? v.raw : JSON.stringify(v.raw)}</span>
+            <button type="button" className="icon-btn" title="Remove" onClick={() => update((s) => { s.volumes.splice(i, 1); })}><Trash2 size={14} /></button>
+          </div>
+        ) : (
+          <div className="vol-row" key={i}>
+            <select className="input" aria-label="Storage type" value={v.type} onChange={(e) => update((s) => { s.volumes[i].type = e.target.value; })}>
+              <option value="volume">Volume</option>
+              <option value="bind">Host folder</option>
+            </select>
+            <Commit mono value={v.source} placeholder={v.type === 'bind' ? './config' : 'volume-name'} aria-label="Source" onCommit={(val) => update((s) => { s.volumes[i].source = val.trim(); })} />
+            <Commit mono value={v.target} placeholder="/path/in/container" aria-label="Path in the container" onCommit={(val) => update((s) => { s.volumes[i].target = val.trim(); })} />
+            <label className="check" title="Read-only"><input type="checkbox" checked={Boolean(v.readOnly)} onChange={(e) => update((s) => { s.volumes[i].readOnly = e.target.checked; })} />RO</label>
+            <button type="button" className="icon-btn" title="Remove" onClick={() => update((s) => { s.volumes.splice(i, 1); })}><Trash2 size={14} /></button>
+          </div>
+        ))}
+        <button type="button" className="btn" onClick={() => update((s) => { s.volumes.push({ type: 'volume', source: '', target: '', readOnly: false }); })}><Plus size={14} />Add storage</button>
+      </section>
+
+      <section>
+        <h3>Health check</h3>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={Boolean(h && !h.disable)}
+            onChange={(e) => update((s) => { s.healthcheck = e.target.checked ? { test: '', interval: '10s', timeout: '5s', retries: 5, startPeriod: '' } : null; })}
+          />
+          Run a command inside the container to check it is working
+        </label>
+        {h && !h.disable ? (
+          <>
+            <Field label="Command" hint="Healthy when it exits with 0." wide>
+              <Commit mono value={Array.isArray(h.test) ? h.test.slice(1).join(' ') : h.test} placeholder="wget -qO- http://127.0.0.1:3000/health || exit 1" onCommit={(v) => update((s) => { s.healthcheck.test = v; })} />
+            </Field>
+            <div className="grid4">
+              <Field label="Every"><Commit mono value={h.interval} placeholder="10s" onCommit={(v) => update((s) => { s.healthcheck.interval = v.trim(); })} /></Field>
+              <Field label="Timeout"><Commit mono value={h.timeout} placeholder="5s" onCommit={(v) => update((s) => { s.healthcheck.timeout = v.trim(); })} /></Field>
+              <Field label="Retries"><Commit mono value={String(h.retries ?? '')} placeholder="5" onCommit={(v) => update((s) => { s.healthcheck.retries = v.trim() === '' ? '' : Number(v) || 0; })} /></Field>
+              <Field label="Grace period"><Commit mono value={h.startPeriod} placeholder="20s" onCommit={(v) => update((s) => { s.healthcheck.startPeriod = v.trim(); })} /></Field>
+            </div>
+          </>
+        ) : null}
+      </section>
+
+      <section>
+        <h3>Limits</h3>
+        <div className="grid2">
+          <Field label="CPUs"><Commit mono value={svc.resources?.cpus} placeholder="no limit" onCommit={(v) => update((s) => { s.resources = { ...s.resources, cpus: v.trim() }; })} /></Field>
+          <Field label="Memory"><Commit mono value={svc.resources?.memory} placeholder="512M" onCommit={(v) => update((s) => { s.resources = { ...s.resources, memory: v.trim() }; })} /></Field>
+        </div>
+      </section>
+
+      <section>
+        <h3>More compose settings</h3>
+        <Field label="Container name" hint="Leave empty to let compose name it. Set it to match a container that already exists." wide>
+          <Commit mono value={svc.containerName} placeholder="optional" onCommit={(v) => update((s) => { s.containerName = v.trim(); })} />
+        </Field>
+        <Field label="Extra keys, as YAML" hint={extraError ? undefined : 'Anything else compose supports: networks, labels, user, cap_add, entrypoint.'} wide>
+          <textarea className={`input mono${extraError ? ' has-error' : ''}`} rows={4} value={extraText} placeholder={'networks:\n  - backend'} onChange={(e) => setExtraText(e.target.value)} onBlur={commitExtra} spellCheck={false} />
+          {extraError ? <span className="field-error">{extraError}</span> : null}
+        </Field>
+      </section>
+
+      <section className="danger">
+        {confirmRemove ? (
+          <div className="btn-row">
+            <span>Remove {svc.id} from the canvas? Its container keeps running.</span>
+            <button type="button" className="btn btn-danger" onClick={() => removeService(svc.id)}>Remove service</button>
+            <button type="button" className="btn" onClick={() => setConfirmRemove(false)}>Keep it</button>
+          </div>
+        ) : (
+          <button type="button" className="btn btn-danger-quiet" onClick={() => setConfirmRemove(true)}><Trash2 size={14} />Remove service</button>
+        )}
+      </section>
+    </div>
+  );
+}
+
+export default function Inspector() {
+  const svc = useStore((s) => s.stack.services.find((x) => x.id === s.selectedId));
+  const tab = useStore((s) => s.tab);
+  const setTab = useStore((s) => s.setTab);
+  const select = useStore((s) => s.select);
+  const container = useStore((s) => (svc ? s.matched[svc.id] : null));
+  const [wide, setWide] = useState(false);
+  if (!svc) return null;
+
+  return (
+    <aside className={`inspector${wide ? ' is-wide' : ''}`} aria-label={`${svc.id} details`}>
+      <header className="inspector-head">
+        <span className="node-icon"><KindIcon kind={svc.kind} size={22} /></span>
+        <div className="inspector-title">
+          <h2>{svc.id}</h2>
+          <span>{(KINDS[svc.kind] || KINDS.custom).label}</span>
+        </div>
+        <button type="button" className="icon-btn" title={wide ? 'Make the panel narrower' : 'Make the panel wider'} onClick={() => setWide((w) => !w)}>
+          {wide ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+        </button>
+        <button type="button" className="icon-btn" title="Close" onClick={() => select(null)}><X size={16} /></button>
+      </header>
+      <nav className="tabs" role="tablist">
+        {TABS.map(([key, label]) => (
+          <button type="button" key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'is-on' : ''} onClick={() => setTab(key)}>
+            {label}
+            {key === 'variables' && svc.env.length ? <em>{svc.env.length}</em> : null}
+          </button>
+        ))}
+      </nav>
+      {tab === 'overview' ? <Overview svc={svc} /> : null}
+      {tab === 'variables' ? <Variables svc={svc} /> : null}
+      {tab === 'settings' ? <Settings svc={svc} /> : null}
+      {tab === 'logs' ? <LogsPanel key={container?.id || 'none'} serviceId={svc.id} container={container} /> : null}
+    </aside>
+  );
+}

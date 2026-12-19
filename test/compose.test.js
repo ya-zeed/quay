@@ -1,0 +1,138 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import YAML from 'yaml';
+import { buildCompose, parseCompose } from '../shared/compose.js';
+import { starterStack } from '../shared/templates.js';
+
+test('production export moves secrets to .env and resolves references', () => {
+  const { yaml, env, envExample, issues } = buildCompose(starterStack());
+  const doc = YAML.parse(yaml);
+  assert.equal(Object.keys(doc.services).length, 8);
+  assert.equal(doc.services.postgres.environment.POSTGRES_PASSWORD, '${POSTGRES_PASSWORD}');
+  assert.equal(doc.services['api-1'].environment.DATABASE_URL, 'postgres://app:${POSTGRES_PASSWORD}@postgres:5432/app');
+  assert.equal(doc.services['api-2'].environment.NANOMDM_API_KEY, '${NANOMDM_API_KEY}');
+  assert.match(doc.services.nanomdm.command, /-api \$\{NANOMDM_API_KEY\} /);
+  assert.match(env, /^POSTGRES_PASSWORD=change-me$/m);
+  assert.match(envExample, /^POSTGRES_PASSWORD=$/m);
+  assert.ok(!yaml.includes('change-me'));
+  // dev-only ports are not published in production, build is replaced by the registry image
+  assert.equal(doc.services.postgres.ports, undefined);
+  assert.deepEqual(doc.services.postgres.expose, ['5432']);
+  assert.equal(doc.services['api-1'].build, undefined);
+  assert.equal(doc.services['api-1'].depends_on.postgres.condition, 'service_healthy');
+  assert.equal(doc.services['api-2'].depends_on.nanomdm.condition, 'service_started');
+  assert.ok(doc.volumes['postgres-data']);
+  assert.equal(issues.filter((i) => i.level === 'error').length, 0);
+});
+
+test('local export keeps builds, dev ports and inline values', () => {
+  const { yaml, env } = buildCompose(starterStack(), { mode: 'local', externalizeSecrets: false });
+  const doc = YAML.parse(yaml);
+  assert.equal(doc.services.postgres.environment.POSTGRES_PASSWORD, 'change-me');
+  assert.deepEqual(doc.services.postgres.ports, ['5432:5432']);
+  assert.equal(doc.services['api-1'].build, './api-1');
+  assert.equal(doc.services['api-1'].logging, undefined);
+  assert.equal(env, '');
+});
+
+test('same secret key with different values gets a per-service name', () => {
+  const stack = starterStack();
+  stack.services.find((s) => s.id === 'api-2').env.push({ key: 'JWT_SECRET', value: 'other', secret: true });
+  const { yaml, env } = buildCompose(stack);
+  const doc = YAML.parse(yaml);
+  assert.equal(doc.services['api-1'].environment.JWT_SECRET, '${API_1_JWT_SECRET}');
+  assert.equal(doc.services['api-2'].environment.JWT_SECRET, '${API_2_JWT_SECRET}');
+  assert.match(env, /^API_2_JWT_SECRET=other$/m);
+});
+
+test('reports duplicate host ports, missing references and loops', () => {
+  const stack = starterStack();
+  stack.services.find((s) => s.id === 'api-2').ports[0].host = 3000;
+  stack.services.find((s) => s.id === 'web').env.push({ key: 'X', value: '${{nope.Y}}', secret: false });
+  stack.services.find((s) => s.id === 'postgres').dependsOn.push({ service: 'api-1', condition: 'auto' });
+  const { issues } = buildCompose(stack);
+  const errors = issues.filter((i) => i.level === 'error').map((i) => i.message).join('\n');
+  assert.match(errors, /Host port 3000/);
+  assert.match(errors, /does not exist/);
+  assert.match(errors, /loop/);
+});
+
+test('imports a compose file and round-trips it', () => {
+  const source = `
+name: demo
+services:
+  api:
+    build:
+      context: ./api
+      args: { NODE_VERSION: "22" }
+    command: ["node", "dist/main.js"]
+    environment:
+      - DATABASE_URL=postgres://u:p@db:5432/app
+      - PORT=3000
+    ports: ["127.0.0.1:3000:3000", "9229"]
+    depends_on: [db]
+    networks: [backend]
+    labels: { traefik.enable: "true" }
+  db:
+    image: postgres:16
+    environment: { POSTGRES_PASSWORD: s3cret$$x }
+    volumes: ["pgdata:/var/lib/postgresql/data", "./init.sql:/docker-entrypoint-initdb.d/init.sql:ro"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready"], interval: 5s, retries: 3 }
+    deploy: { resources: { limits: { memory: 512M } } }
+networks:
+  backend: {}
+volumes:
+  pgdata: {}
+`;
+  const stack = parseCompose(source);
+  assert.equal(stack.name, 'demo');
+  const api = stack.services.find((s) => s.id === 'api');
+  const db = stack.services.find((s) => s.id === 'db');
+  assert.equal(api.source.type, 'build');
+  assert.deepEqual(api.source.buildExtra, { args: { NODE_VERSION: '22' } });
+  assert.equal(api.command, 'node dist/main.js');
+  assert.equal(api.env[0].secret, true);
+  assert.deepEqual(api.ports[0], { host: '3000', container: '3000', protocol: 'tcp', hostIp: '127.0.0.1', access: 'public' });
+  assert.equal(api.ports[1].access, 'internal');
+  assert.deepEqual(api.extra.networks, ['backend']);
+  assert.equal(db.kind, 'postgres');
+  assert.equal(db.volumes[1].type, 'bind');
+  assert.equal(db.volumes[1].readOnly, true);
+  assert.equal(db.healthcheck.test, 'pg_isready');
+  assert.equal(db.resources.memory, '512M');
+  assert.ok(api.position.x < db.position.x);
+
+  const out = YAML.parse(buildCompose(stack, { mode: 'local', externalizeSecrets: false }).yaml);
+  assert.deepEqual(out.services.api.build, { args: { NODE_VERSION: '22' }, context: './api' });
+  assert.deepEqual(out.services.api.ports, ['127.0.0.1:3000:3000']);
+  assert.deepEqual(out.services.api.expose, ['9229']);
+  assert.deepEqual(out.services.api.networks, ['backend']);
+  assert.equal(out.services.api.depends_on.db.condition, 'service_healthy');
+  assert.equal(out.services.db.environment.POSTGRES_PASSWORD, 's3cret$$x');
+  assert.deepEqual(out.services.db.healthcheck.test, ['CMD-SHELL', 'pg_isready']);
+  assert.equal(out.services.db.deploy.resources.limits.memory, '512M');
+  assert.deepEqual(out.networks, { backend: {} });
+
+  const prod = buildCompose(stack);
+  assert.match(prod.env, /^POSTGRES_PASSWORD='s3cret\$x'$/m);
+});
+
+test('rejects text that is not a compose file', () => {
+  assert.throws(() => parseCompose('hello: world'), /No "services" section/);
+});
+
+test('cards only attach to containers of their own stack', async () => {
+  const { matchContainers } = await import('../shared/runtime.js');
+  const stack = starterStack();
+  const containers = [
+    { id: 'a', name: 'mulem-postgres', project: 'mulem-api', service: 'postgres' },
+    { id: 'b', name: 'my-stack-redis-1', project: 'my-stack', service: 'redis' },
+    { id: 'c', name: 'mqtt', project: '', service: '' },
+  ];
+  const matched = matchContainers(stack, containers);
+  assert.equal(matched.postgres, undefined);
+  assert.equal(matched.redis.id, 'b');
+  assert.equal(matched.mqtt.id, 'c');
+  stack.services.find((s) => s.id === 'postgres').boundContainer = 'mulem-postgres';
+  assert.equal(matchContainers(stack, containers).postgres.id, 'a');
+});

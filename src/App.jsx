@@ -1,0 +1,250 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ReactFlowProvider, useReactFlow } from '@xyflow/react';
+import { CircleAlert, Download, FileDown, LayoutGrid, Play, Plus, Rocket, Square, TriangleAlert } from 'lucide-react';
+import { KINDS } from '../shared/templates.js';
+import { findProblems, isUp, statusOf } from '../shared/runtime.js';
+import { useStore } from './store.js';
+import Canvas from './components/Canvas.jsx';
+import Inspector from './components/Inspector.jsx';
+import ExportDialog from './components/ExportDialog.jsx';
+import ImportDialog from './components/ImportDialog.jsx';
+import DeployDialog from './components/DeployDialog.jsx';
+import KindIcon from './components/KindIcon.jsx';
+
+function useOutsideClose(open, onClose) {
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDown = (e) => { if (ref.current && !ref.current.contains(e.target)) onClose(); };
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open, onClose]);
+  return ref;
+}
+
+function AddMenu() {
+  const [open, setOpen] = useState(false);
+  const addService = useStore((s) => s.addService);
+  const flow = useReactFlow();
+  const ref = useOutsideClose(open, () => setOpen(false));
+  const add = (kind) => {
+    const pane = document.querySelector('.react-flow');
+    const rect = pane?.getBoundingClientRect();
+    const center = rect ? flow.screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }) : { x: 0, y: 0 };
+    const jitter = Math.round(Math.random() * 6) * 10;
+    addService(kind, { x: Math.round((center.x - 130 + jitter) / 10) * 10, y: Math.round((center.y - 60 + jitter) / 10) * 10 });
+    setOpen(false);
+  };
+  return (
+    <div className="menu-wrap" ref={ref}>
+      <button type="button" className="btn" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}><Plus size={15} />Add service</button>
+      {open ? (
+        <div className="menu" role="menu">
+          {Object.entries(KINDS).map(([kind, def]) => (
+            <button type="button" key={kind} role="menuitem" onClick={() => add(kind)}>
+              <KindIcon kind={kind} size={17} />
+              <span>{kind === 'custom' ? 'Any Docker image' : def.label}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function TopBar() {
+  const name = useStore((s) => s.stack.name);
+  const saveState = useStore((s) => s.saveState);
+  const docker = useStore((s) => s.runtime.docker);
+  const runtimeLoaded = useStore((s) => s.runtimeLoaded);
+  const setStackField = useStore((s) => s.setStackField);
+  const openDialog = useStore((s) => s.openDialog);
+  const arrange = useStore((s) => s.arrange);
+  const actAll = useStore((s) => s.actAll);
+  const [draft, setDraft] = useState(name);
+  useEffect(() => setDraft(name), [name]);
+  const commitName = () => {
+    const clean = draft.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[^a-z0-9]+/, '');
+    setDraft(clean || name);
+    if (clean && clean !== name) setStackField('name', clean);
+  };
+
+  return (
+    <header className="topbar">
+      <div className="brand" aria-label="Quay">
+        <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true">
+          <rect x="4" y="8" width="24" height="16" rx="2.5" fill="none" stroke="currentColor" strokeWidth="2.6" />
+          <path d="M11 8v16M16 8v16M21 8v16" stroke="currentColor" strokeWidth="2.2" />
+        </svg>
+        <span>Quay</span>
+      </div>
+      <label className="stack-name">
+        <span className="sr-only">Stack name</span>
+        <input value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={commitName} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} spellCheck={false} size={Math.max(8, draft.length + 1)} />
+      </label>
+      <span className={`save save-${saveState}`}>{saveState === 'saving' ? 'Saving…' : saveState === 'failed' ? 'Not saved' : 'Saved'}</span>
+
+      <div className="topbar-tools">
+        <AddMenu />
+        <button type="button" className="btn" onClick={() => openDialog({ type: 'import' })}><FileDown size={15} />Import</button>
+        <button type="button" className="btn btn-quiet" title="Line the services up by what depends on what" onClick={arrange}><LayoutGrid size={15} /><span className="hide-narrow">Tidy up</span></button>
+      </div>
+
+      <span className="spacer" />
+
+      <span className={`docker-pill ${docker.connected ? 'is-on' : 'is-off'}`} title={docker.connected ? `Connected through ${docker.socket}` : docker.error}>
+        <i className="lamp" />
+        {!runtimeLoaded ? 'Looking for Docker…' : docker.connected ? `Docker ${docker.version}` : 'Docker is not running'}
+      </span>
+      <div className="btn-group">
+        <button type="button" className="btn btn-icon" disabled={!docker.connected} onClick={() => actAll('start')} title="Start every stopped service" aria-label="Start every stopped service"><Play size={14} /></button>
+        <button type="button" className="btn btn-icon" disabled={!docker.connected} onClick={() => actAll('stop')} title="Stop every running service" aria-label="Stop every running service"><Square size={14} /></button>
+      </div>
+      <button type="button" className="btn" disabled={!docker.connected} onClick={() => openDialog({ type: 'deploy' })}><Rocket size={15} />Deploy</button>
+      <button type="button" className="btn btn-primary" onClick={() => openDialog({ type: 'export' })}><Download size={15} />Export compose</button>
+    </header>
+  );
+}
+
+function StatusBar() {
+  const stack = useStore((s) => s.stack);
+  const matched = useStore((s) => s.matched);
+  const docker = useStore((s) => s.runtime.docker);
+  const select = useStore((s) => s.select);
+  const [open, setOpen] = useState(false);
+  const ref = useOutsideClose(open, () => setOpen(false));
+  const problems = useMemo(() => findProblems(stack, matched), [stack, matched]);
+  const total = stack.services.length;
+  const up = stack.services.filter((s) => isUp(statusOf(matched[s.id]))).length;
+  const deployed = stack.services.filter((s) => matched[s.id]).length;
+  const errors = problems.filter((p) => p.level === 'error').length;
+  const tone = !docker.connected ? 'off' : errors ? 'bad' : problems.length ? 'wait' : up === total && total ? 'ok' : 'off';
+
+  let summary;
+  if (!docker.connected) summary = 'Docker is not running, so live status is paused. You can still design the stack and export it.';
+  else if (!total) summary = 'The canvas is empty.';
+  else if (!deployed) summary = `None of the ${total} services has a container yet. Deploy the stack, or import your running containers.`;
+  else if (up === total && !problems.length) summary = `All ${total} services are running.`;
+  else summary = `${up} of ${total} services running${deployed < total ? `, ${total - deployed} not deployed` : ''}.`;
+
+  return (
+    <footer className={`statusbar tone-${tone}`} ref={ref}>
+      <i className="lamp" />
+      <span className="statusbar-text">{summary}</span>
+      {problems.length ? (
+        <button type="button" className="problems-btn" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          {errors ? <CircleAlert size={14} /> : <TriangleAlert size={14} />}
+          {problems.length} problem{problems.length === 1 ? '' : 's'}
+        </button>
+      ) : null}
+      {open && problems.length ? (
+        <div className="problems" role="dialog" aria-label="Problems">
+          {problems.map((p, i) => (
+            <button type="button" key={i} className={`problem problem-${p.level}`} onClick={() => { select(p.service, p.level === 'error' ? 'logs' : 'overview'); setOpen(false); }}>
+              {p.level === 'error' ? <CircleAlert size={15} /> : <TriangleAlert size={15} />}
+              <span><b className="mono">{p.service}</b>{p.message}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </footer>
+  );
+}
+
+function Notices() {
+  const isStarter = useStore((s) => s.isStarter);
+  const docker = useStore((s) => s.runtime.docker);
+  const containers = useStore((s) => s.runtime.containers.length);
+  const openDialog = useStore((s) => s.openDialog);
+  const empty = useStore((s) => s.stack.services.length === 0);
+  const [dismissed, setDismissed] = useState(false);
+
+  if (empty) {
+    return (
+      <div className="canvas-empty">
+        <h2>Nothing on the canvas</h2>
+        <p>Add a service from the bar above, or bring in what you already run.</p>
+        <button type="button" className="btn btn-primary" onClick={() => openDialog({ type: 'import' })}><FileDown size={15} />Import services</button>
+      </div>
+    );
+  }
+  if (!isStarter || dismissed) return null;
+  return (
+    <div className="notice" role="status">
+      <div>
+        <strong>This is a starting layout for your stack, not your real settings.</strong>
+        <span>
+          {docker.connected && containers
+            ? `Docker has ${containers} container${containers === 1 ? '' : 's'} on this machine. Import them to replace these placeholders with what actually runs.`
+            : 'Import your existing docker-compose file to replace the placeholders, or start Docker and import your running containers.'}
+        </span>
+      </div>
+      <button type="button" className="btn btn-primary" onClick={() => openDialog({ type: 'import', initial: docker.connected && containers ? 'docker' : 'compose' })}>Import mine</button>
+      <button type="button" className="btn btn-quiet" onClick={() => setDismissed(true)}>Keep this layout</button>
+    </div>
+  );
+}
+
+function Shell() {
+  const dialog = useStore((s) => s.dialog);
+  const toast = useStore((s) => s.toast);
+  const selected = useStore((s) => Boolean(s.selectedId));
+  return (
+    <div className="app">
+      <TopBar />
+      <main className={`workspace${selected ? ' has-inspector' : ''}`}>
+        <div className="canvas">
+          <Notices />
+          <div className="canvas-flow"><Canvas /></div>
+        </div>
+        <Inspector />
+      </main>
+      <StatusBar />
+      {dialog?.type === 'export' ? <ExportDialog /> : null}
+      {dialog?.type === 'import' ? <ImportDialog initial={dialog.initial} /> : null}
+      {dialog?.type === 'deploy' ? <DeployDialog services={dialog.services} /> : null}
+      {toast ? <div className={`toast toast-${toast.tone}`} role="status" key={toast.at}>{toast.message}</div> : null}
+    </div>
+  );
+}
+
+export default function App() {
+  const ready = useStore((s) => Boolean(s.stack));
+  const loadError = useStore((s) => s.loadError);
+  const load = useStore((s) => s.load);
+  const poll = useStore((s) => s.poll);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  useEffect(() => {
+    if (!ready) return undefined;
+    poll();
+    const timer = setInterval(() => {
+      if (!document.hidden) poll();
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [ready, poll]);
+
+  if (loadError) {
+    return (
+      <div className="boot">
+        <h1>Quay cannot reach its server</h1>
+        <p>{loadError}</p>
+        <button type="button" className="btn btn-primary" onClick={load}>Try again</button>
+      </div>
+    );
+  }
+  if (!ready) return <div className="boot"><p>Loading the canvas…</p></div>;
+  return (
+    <ReactFlowProvider>
+      <Shell />
+    </ReactFlowProvider>
+  );
+}

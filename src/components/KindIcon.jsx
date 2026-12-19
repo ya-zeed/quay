@@ -1,0 +1,18 @@
+import { siAngular, siDocker, siMqtt, siNestjs, siPostgresql, siRedis } from 'simple-icons';
+import { ShieldCheck, Smartphone } from 'lucide-react';
+import { KINDS } from '../../shared/templates.js';
+
+const BRAND = { nestjs: siNestjs, angular: siAngular, postgres: siPostgresql, redis: siRedis, mqtt: siMqtt, custom: siDocker };
+const LUCIDE = { 'step-ca': ShieldCheck, nanomdm: Smartphone };
+
+export default function KindIcon({ kind, size = 18 }) {
+  const color = (KINDS[kind] || KINDS.custom).color;
+  const Lucide = LUCIDE[kind];
+  if (Lucide) return <Lucide size={size} color={color} strokeWidth={2} aria-hidden="true" />;
+  const icon = BRAND[kind] || BRAND.custom;
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill={color} aria-hidden="true">
+      <path d={icon.path} />
+    </svg>
+  );
+}

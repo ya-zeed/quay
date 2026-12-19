@@ -1,0 +1,96 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Rocket } from 'lucide-react';
+import { buildCompose } from '../../shared/compose.js';
+import { api } from '../api.js';
+import { useStore } from '../store.js';
+import Dialog from './Dialog.jsx';
+
+export default function DeployDialog({ services }) {
+  const stack = useStore((s) => s.stack);
+  const docker = useStore((s) => s.runtime.docker);
+  const matched = useStore((s) => s.matched);
+  const closeDialog = useStore((s) => s.closeDialog);
+  const setStackField = useStore((s) => s.setStackField);
+  const poll = useStore((s) => s.poll);
+  const [phase, setPhase] = useState('ready'); // ready | running | done | failed
+  const [output, setOutput] = useState('');
+  const [error, setError] = useState('');
+  const [dir, setDir] = useState(stack.projectDir || '');
+  const pre = useRef(null);
+
+  const targets = services?.length ? stack.services.filter((s) => services.includes(s.id)) : stack.services;
+  const errors = useMemo(
+    () => buildCompose(stack, { mode: 'local', externalizeSecrets: false }).issues.filter((i) => i.level === 'error'),
+    [stack],
+  );
+  const needsFolder = targets.some((s) => s.source.type === 'build' || s.volumes.some((v) => v.type === 'bind' && /^\.{1,2}(\/|$)/.test(v.source || '')));
+  const nameOk = /^[a-z0-9][a-z0-9_-]*$/.test(stack.name || '');
+  const recreated = targets.filter((s) => matched[s.id]).length;
+
+  useEffect(() => {
+    if (pre.current) pre.current.scrollTop = pre.current.scrollHeight;
+  }, [output]);
+
+  const run = async () => {
+    setPhase('running');
+    setOutput('');
+    setError('');
+    try {
+      const code = await api.deploy({ ...stack, projectDir: dir.trim() }, services || null, (chunk) => setOutput((o) => o + chunk));
+      setPhase(code === 0 ? 'done' : 'failed');
+    } catch (err) {
+      setError(err.message);
+      setPhase('failed');
+    }
+    poll();
+  };
+
+  const busy = phase === 'running';
+  return (
+    <Dialog
+      title={services?.length ? `Deploy ${services.join(', ')}` : 'Deploy the stack on this machine'}
+      size="lg"
+      onClose={() => !busy && closeDialog()}
+      footer={(
+        <>
+          <span className="spacer" />
+          <button type="button" className="btn" disabled={busy} onClick={closeDialog}>{phase === 'done' ? 'Close' : 'Cancel'}</button>
+          {phase !== 'done' ? (
+            <button type="button" className="btn btn-primary" disabled={busy || !docker.connected || errors.length > 0 || !nameOk} onClick={run}>
+              <Rocket size={14} />{busy ? 'Deploying…' : phase === 'failed' ? 'Deploy again' : `Deploy ${targets.length} service${targets.length === 1 ? '' : 's'}`}
+            </button>
+          ) : null}
+        </>
+      )}
+    >
+      {phase === 'ready' ? (
+        <div className="deploy-intro">
+          <p>
+            Runs <span className="mono">docker compose up -d</span> for {targets.length === stack.services.length ? 'every service' : targets.map((s) => s.id).join(', ')} in
+            the project <span className="mono">{stack.name || '(unnamed)'}</span>. Images are pulled or built as needed.
+          </p>
+          {recreated ? <p className="finding finding-warn">{recreated} of these already {recreated === 1 ? 'has a container' : 'have containers'}. Compose recreates a container when its settings changed, which restarts it. Named volumes are kept.</p> : null}
+          {!docker.connected ? <p className="finding finding-error">{docker.error || 'Docker is not running.'}</p> : null}
+          {!nameOk ? <p className="finding finding-error">Give the stack a name made of lowercase letters, digits, dashes or underscores.</p> : null}
+          {errors.map((e, i) => <p key={i} className="finding finding-error"><span className="mono">{e.service}</span> {e.message}</p>)}
+          <label className="field field-wide">
+            <span className="field-label">Project folder</span>
+            <input className="input mono" value={dir} onChange={(e) => setDir(e.target.value)} onBlur={() => setStackField('projectDir', dir.trim())} placeholder="/Users/you/projects/my-stack" spellCheck={false} />
+            <span className="field-hint">
+              {needsFolder
+                ? 'Some services build from source or mount relative folders. Those paths are resolved from this folder, so point it at the folder that holds your code.'
+                : 'Only needed when services build from source or mount relative folders.'}
+            </span>
+          </label>
+        </div>
+      ) : (
+        <>
+          {error ? <p className="finding finding-error">{error}</p> : null}
+          {phase === 'done' ? <p className="finding finding-ok">Deployed. The canvas shows each service as it comes up.</p> : null}
+          {phase === 'failed' && !error ? <p className="finding finding-error">Compose stopped with an error. The last lines below say why.</p> : null}
+          <pre className="code deploy-output" ref={pre} tabIndex={0}>{output || 'Starting…'}</pre>
+        </>
+      )}
+    </Dialog>
+  );
+}
