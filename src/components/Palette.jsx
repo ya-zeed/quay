@@ -5,6 +5,7 @@ import { KINDS } from '../../shared/templates.js';
 import { STATUS_TEXT, isUp, statusOf } from '../../shared/runtime.js';
 import { useStore } from '../store.js';
 import { placeAt } from '../place.js';
+import { canManage } from '../../shared/manage.js';
 import KindIcon from './KindIcon.jsx';
 
 // Every action in one searchable list, so nothing needs hunting for.
@@ -19,6 +20,7 @@ function buildCommands(s, flow) {
     out.push({ group: 'Services', kind: svc.kind, label: svc.id, note: state, words: `open ${svc.kind}`, run: () => s.select(svc.id, 'overview') });
     out.push({ group: 'Service actions', kind: svc.kind, label: `${svc.id}: logs`, deep: true, run: () => s.select(svc.id, 'logs') });
     out.push({ group: 'Service actions', kind: svc.kind, label: `${svc.id}: variables`, deep: true, words: 'env', run: () => s.select(svc.id, 'variables') });
+    if (canManage(svc.kind)) out.push({ group: 'Service actions', kind: svc.kind, label: `${svc.id}: manage`, deep: true, words: 'users passwords databases login connect monitoring', run: () => s.select(svc.id, 'manage') });
     out.push({ group: 'Service actions', kind: svc.kind, label: `${svc.id}: settings`, deep: true, words: 'ports image', run: () => s.select(svc.id, 'settings') });
     if (c && up) out.push({ group: 'Service actions', kind: svc.kind, label: `${svc.id}: terminal`, deep: true, words: 'shell exec', run: () => s.select(svc.id, 'terminal') });
     if (connected && c) {
@@ -43,7 +45,12 @@ function buildCommands(s, flow) {
   act('Redo', () => s.redo(), '', !s.canRedo);
   act("Remove the stack's containers…", () => s.openDialog({ type: 'deploy', mode: 'down' }), 'down delete tear', !connected);
   for (const [kind, def] of Object.entries(KINDS)) {
+    if (def.hidden) continue;
     const name = kind === 'custom' ? 'a service from any Docker image' : def.label;
+    if (def.guide) {
+      out.push({ group: 'Add', kind, label: `Add ${name}…`, deep: true, words: `new create ${def.hint} ${def.group}`, run: () => s.openDialog({ type: 'guide', guide: def.guide }) });
+      continue;
+    }
     // Listed only while searching: there are too many to show up front.
     out.push({ group: 'Add', kind, label: `Add ${name}`, deep: true, words: `new create ${def.hint} ${def.group}`, run: () => s.addService(kind, placeAt(flow)) });
   }

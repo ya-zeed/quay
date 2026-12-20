@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { buildCompose } from '../shared/compose.js';
+import { buildCompose, configFingerprint } from '../shared/compose.js';
 import { findDrift } from '../shared/drift.js';
 import { matchContainers } from '../shared/runtime.js';
 import { starterStack } from '../shared/templates.js';
@@ -27,6 +27,7 @@ import {
   removeContainer,
   listImages,
 } from './docker.js';
+import { manageAct, manageInfo } from './manage.js';
 import { metricsFor, startMetrics } from './metrics.js';
 import { runProbe } from './probes.js';
 import { attachTerminal } from './terminal.js';
@@ -191,7 +192,14 @@ async function computeChecks() {
       } catch {
         return;
       }
-      const drift = findDrift(composed[svc.id], actualConfig(inspect), svc);
+      const actual = actualConfig(inspect);
+      const drift = findDrift(composed[svc.id], actual, svc);
+      // Routes and broker settings live in a generated file; the container carries the mark of
+      // the file it was created with.
+      const mark = configFingerprint(svc);
+      if (mark && actual.configMark && mark !== actual.configMark) {
+        drift.push({ field: 'configuration', detail: 'The generated configuration (routes or broker settings) changed since this container was created.' });
+      }
       if (drift.length) result.drift[svc.id] = drift;
       const probes = (svc.probes || []).filter((p) => p.type && p.port);
       if (probes.length && inspect.State?.Running) {
@@ -223,6 +231,16 @@ app.get('/api/checks', wrap(async (_req, res) => {
 app.get('/api/containers/:id/metrics', (req, res) => {
   res.json({ points: metricsFor(req.params.id) });
 });
+
+// Databases, users and passwords inside a running PostgreSQL, MySQL, MariaDB or Redis.
+app.get('/api/containers/:id/manage/:kind', wrap(async (req, res) => {
+  res.json(await manageInfo(req.params.id, req.params.kind));
+}));
+app.post('/api/containers/:id/manage/:kind', wrap(async (req, res) => {
+  const result = await manageAct(req.params.id, req.params.kind, req.body);
+  checksCache = { at: 0, value: null };
+  res.json(result);
+}));
 
 app.post('/api/containers/:id/:action', wrap(async (req, res) => {
   await containerAction(req.params.id, req.params.action);

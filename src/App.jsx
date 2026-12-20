@@ -13,6 +13,7 @@ import Login from './components/Login.jsx';
 import ContextMenu from './components/ContextMenu.jsx';
 import ImagesDialog from './components/ImagesDialog.jsx';
 import AddServiceDialog from './components/AddServiceDialog.jsx';
+import GuideDialog from './components/GuideDialog.jsx';
 import Palette from './components/Palette.jsx';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
 import { modKey } from './place.js';
@@ -266,7 +267,8 @@ function Shell() {
       </main>
       <StatusBar />
       {dialog?.type === 'export' ? <ExportDialog /> : null}
-      {dialog?.type === 'import' ? <ImportDialog initial={dialog.initial} /> : null}
+      {dialog?.type === 'import' ? <ImportDialog key={`${dialog.initial}:${dialog.add}`} initial={dialog.initial} add={dialog.add} /> : null}
+      {dialog?.type === 'guide' ? <GuideDialog guide={dialog.guide} /> : null}
       {dialog?.type === 'deploy' ? <DeployDialog key={dialog.mode || 'deploy'} services={dialog.services} mode={dialog.mode} /> : null}
       {dialog?.type === 'images' ? <ImagesDialog pickFor={dialog.pickFor} point={dialog.point} /> : null}
       {dialog?.type === 'add' ? <AddServiceDialog point={dialog.point} /> : null}

@@ -26,6 +26,9 @@ export const KINDS = {
   mailpit: { label: 'Mailpit', group: 'Tools', hint: 'Catches test mail', color: '#5CC8E8', web: 8025, match: /mailpit/i },
   gotenberg: { label: 'Gotenberg', group: 'Tools', hint: 'HTML and documents to PDF', color: '#F2C230', web: null, match: /gotenberg/i },
   meilisearch: { label: 'Meilisearch', group: 'Tools', hint: 'Search engine', color: '#FF5CAA', web: 7700, match: /meilisearch/i },
+  signoz: { label: 'SigNoz', group: 'Monitoring', hint: 'Traces, metrics and logs', color: '#F26A4B', web: 8080, guide: 'signoz', match: /(^|[\/\s])signoz\/signoz(:|\s|$)/i },
+  otelcol: { label: 'OTLP collector', group: 'Monitoring', hint: 'Receives OpenTelemetry data', color: '#8FA3FF', web: null, hidden: true, match: /otel-collector|opentelemetry-collector/i },
+  clickhouse: { label: 'ClickHouse', group: 'Databases', hint: 'Analytics database', color: '#FFCC33', web: null, hidden: true, match: /clickhouse/i },
   grafana: { label: 'Grafana', group: 'Monitoring', hint: 'Dashboards', color: '#F58B3C', web: 3000, match: /(^|[\/\s])grafana(-oss|-enterprise)?(:|\s|$)/i },
   prometheus: { label: 'Prometheus', group: 'Monitoring', hint: 'Collects metrics', color: '#E6522C', web: 9090, match: /(^|[\/\s])prometheus(:|\s|$)/i },
   keycloak: { label: 'Keycloak', group: 'Identity and devices', hint: 'Sign-in and single sign-on', color: '#7FB5E6', web: 8080, match: /keycloak/i },
@@ -36,7 +39,7 @@ export const KINDS = {
 
 // Checked in this order, so "redis-insight" is not taken for Redis and "pgadmin" not for PostgreSQL.
 const DETECT_ORDER = [
-  'redisinsight', 'pgadmin', 'adminer', 'mailpit', 'gotenberg', 'meilisearch', 'grafana', 'prometheus', 'keycloak', 'rabbitmq', 'nats',
+  'otelcol', 'signoz', 'clickhouse', 'redisinsight', 'pgadmin', 'adminer', 'mailpit', 'gotenberg', 'meilisearch', 'grafana', 'prometheus', 'keycloak', 'rabbitmq', 'nats',
   'mariadb', 'mysql', 'mongo', 'postgres', 'redis', 'mqtt', 'step-ca', 'nanomdm', 'proxy', 'nginx',
 ];
 
@@ -109,12 +112,17 @@ const TEMPLATES = {
   mqtt: () => ({
     source: { type: 'image', image: 'eclipse-mosquitto:2.0', context: '', dockerfile: '', target: '' },
     ports: [port(1883, 1883), port(9001, 9001, 'dev')],
+    // Quay writes the broker's configuration and its start script, so it runs without a
+    // hand-made mosquitto.conf. Users and the login rule are set from the Manage tab.
     volumes: [
-      vol('./mosquitto/mosquitto.conf', '/mosquitto/config/mosquitto.conf', 'bind', true),
+      { ...vol('./mosquitto.conf', '/mosquitto/config/mosquitto.conf', 'bind', true), generated: 'mosquitto.conf' },
+      { ...vol('./mosquitto-start.sh', '/mosquitto/quay-start.sh', 'bind', true), generated: 'mosquitto-start.sh' },
       vol('mosquitto-data', '/mosquitto/data'),
     ],
-    healthcheck: hc("mosquitto_sub -h 127.0.0.1 -t '$$SYS/broker/uptime' -C 1 -W 3 >/dev/null || exit 1", '15s', '5s', 5),
+    command: 'sh /mosquitto/quay-start.sh',
+    healthcheck: hc('nc -z 127.0.0.1 1883 || exit 1', '15s', '5s', 5),
     probes: [probe('tcp', 1883)],
+    mqtt: { anonymous: true, websockets: true },
   }),
   'step-ca': () => ({
     source: { type: 'image', image: 'smallstep/step-ca:0.28.1', context: '', dockerfile: '', target: '' },

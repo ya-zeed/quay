@@ -11,13 +11,17 @@ import KindIcon from './KindIcon.jsx';
 import LogsPanel from './LogsPanel.jsx';
 import MetricsCharts from './MetricsCharts.jsx';
 import ErrorBoundary from './ErrorBoundary.jsx';
+import ManagePanel from './ManagePanel.jsx';
+import { canManage } from '../../shared/manage.js';
 
 // The terminal emulator is large, so it loads only when the tab is opened.
 const TerminalPanel = lazy(() => import('./TerminalPanel.jsx'));
 
-const TABS = [
+// Manage appears only for the kinds Quay knows how to administer.
+const tabsFor = (svc) => [
   ['overview', 'Overview'],
   ['variables', 'Variables'],
+  ...(canManage(svc.kind) ? [['manage', 'Manage']] : []),
   ['settings', 'Settings'],
   ['logs', 'Logs'],
   ['terminal', 'Terminal'],
@@ -679,6 +683,9 @@ export default function Inspector() {
   const container = useStore((s) => (svc ? s.matched[svc.id] : null));
   const [wide, setWide] = useState(false);
   if (!svc) return null;
+  const tabs = tabsFor(svc);
+  // A tab the selected service does not have falls back to the overview.
+  const shown = tabs.some(([key]) => key === tab) ? tab : 'overview';
 
   return (
     <aside className={`inspector${wide ? ' is-wide' : ''}`} aria-label={`${svc.id} details`}>
@@ -694,19 +701,20 @@ export default function Inspector() {
         <button type="button" className="icon-btn" title="Close" onClick={() => select(null)}><X size={16} /></button>
       </header>
       <nav className="tabs" role="tablist">
-        {TABS.map(([key, label]) => (
-          <button type="button" key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'is-on' : ''} onClick={() => setTab(key)}>
+        {tabs.map(([key, label]) => (
+          <button type="button" key={key} role="tab" aria-selected={shown === key} className={shown === key ? 'is-on' : ''} onClick={() => setTab(key)}>
             {label}
             {key === 'variables' && svc.env.length ? <em>{svc.env.length}</em> : null}
           </button>
         ))}
       </nav>
-      <ErrorBoundary area="This panel" compact resetKey={`${svc.id}:${tab}`}>
-        {tab === 'overview' ? <Overview svc={svc} /> : null}
-        {tab === 'variables' ? <Variables svc={svc} /> : null}
-        {tab === 'settings' ? <Settings svc={svc} /> : null}
-        {tab === 'logs' ? <LogsPanel key={container?.id || 'none'} serviceId={svc.id} container={container} /> : null}
-        {tab === 'terminal' ? (
+      <ErrorBoundary area="This panel" compact resetKey={`${svc.id}:${shown}`}>
+        {shown === 'overview' ? <Overview svc={svc} /> : null}
+        {shown === 'variables' ? <Variables svc={svc} /> : null}
+        {shown === 'manage' ? <ManagePanel key={`${svc.id}:${container?.id || 'none'}`} svc={svc} container={container} /> : null}
+        {shown === 'settings' ? <Settings svc={svc} /> : null}
+        {shown === 'logs' ? <LogsPanel key={container?.id || 'none'} serviceId={svc.id} container={container} /> : null}
+        {shown === 'terminal' ? (
           <Suspense fallback={<div className="pane"><p className="empty">Loading the terminal…</p></div>}>
             <TerminalPanel key={container?.id || 'none'} serviceId={svc.id} container={container} />
           </Suspense>

@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useReactFlow } from '@xyflow/react';
 import {
-  ArrowLeft, Check, ChevronRight, Columns3, Copy, CopyPlus, Download, ExternalLink, FileDown, HardDrive, LayoutGrid, Maximize, Play, Plus, Redo2, Rocket,
+  ArrowLeft, Check, ChevronRight, Columns3, Copy, CopyPlus, KeyRound, Download, ExternalLink, FileDown, HardDrive, LayoutGrid, Maximize, Play, Plus, Redo2, Rocket,
   RotateCw, ScrollText, Settings2, SlidersHorizontal, Square, SquareTerminal, Trash2, Undo2, Unlink, PanelRight,
 } from 'lucide-react';
 import { KINDS } from '../../shared/templates.js';
 import { isUp, statusOf } from '../../shared/runtime.js';
 import { TIERS, tierOf } from '../../shared/tiers.js';
+import { canManage } from '../../shared/manage.js';
 import { useStore } from '../store.js';
 import { copyText } from '../format.js';
 import { modKey, placeAt } from '../place.js';
@@ -36,6 +37,7 @@ function useItems(menu, view, setView) {
       { label: 'Logs', icon: ScrollText, onSelect: () => s.select(svc.id, 'logs') },
       { label: 'Terminal', icon: SquareTerminal, disabled: !c || !up, onSelect: () => s.select(svc.id, 'terminal') },
       { label: 'Variables', icon: SlidersHorizontal, onSelect: () => s.select(svc.id, 'variables') },
+      ...(canManage(svc.kind) ? [{ label: svc.kind === 'nestjs' || svc.kind === 'node' ? 'Monitoring' : 'Users and passwords', icon: KeyRound, onSelect: () => s.select(svc.id, 'manage') }] : []),
       { label: 'Settings', icon: Settings2, onSelect: () => s.select(svc.id, 'settings') },
       SEP,
       c && up

@@ -1,16 +1,16 @@
 import {
-  siAdminer, siAngular, siCaddy, siDocker, siGrafana, siKeycloak, siLaravel, siMariadb, siMeilisearch, siMongodb, siMqtt, siMysql, siNatsdotio, siNestjs,
-  siNginx, siNodedotjs, siPostgresql, siPrometheus, siRabbitmq, siRedis,
+  siAdminer, siAngular, siCaddy, siClickhouse, siDocker, siGrafana, siKeycloak, siLaravel, siMariadb, siMeilisearch, siMongodb, siMqtt, siMysql, siNatsdotio, siNestjs,
+  siNginx, siNodedotjs, siOpentelemetry, siPostgresql, siPrometheus, siRabbitmq, siRedis,
 } from 'simple-icons';
-import { FileText, Mail, ShieldCheck, Smartphone } from 'lucide-react';
+import { Activity, FileText, Mail, ShieldCheck, Smartphone } from 'lucide-react';
 import { KINDS } from '../../shared/templates.js';
 
 const BRAND = {
   nestjs: siNestjs, angular: siAngular, node: siNodedotjs, php: siLaravel, postgres: siPostgresql, mysql: siMysql, mariadb: siMariadb, mongo: siMongodb,
   redis: siRedis, mqtt: siMqtt, rabbitmq: siRabbitmq, nats: siNatsdotio, proxy: siCaddy, nginx: siNginx, adminer: siAdminer, pgadmin: siPostgresql,
-  redisinsight: siRedis, meilisearch: siMeilisearch, grafana: siGrafana, prometheus: siPrometheus, keycloak: siKeycloak, custom: siDocker,
+  redisinsight: siRedis, clickhouse: siClickhouse, otelcol: siOpentelemetry, meilisearch: siMeilisearch, grafana: siGrafana, prometheus: siPrometheus, keycloak: siKeycloak, custom: siDocker,
 };
-const LUCIDE = { 'step-ca': ShieldCheck, nanomdm: Smartphone, mailpit: Mail, gotenberg: FileText };
+const LUCIDE = { 'step-ca': ShieldCheck, nanomdm: Smartphone, mailpit: Mail, gotenberg: FileText, signoz: Activity };
 
 export default function KindIcon({ kind, size = 18 }) {
   const color = (KINDS[kind] || KINDS.custom).color;

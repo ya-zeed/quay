@@ -24,11 +24,17 @@ export default function AddServiceDialog({ point }) {
   const groups = useMemo(() => {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
     const hit = (kind, def) => words.every((w) => `${nameOf(kind)} ${def.hint} ${def.group} ${kind}`.toLowerCase().includes(w));
-    return GROUPS.map((group) => ({ group, kinds: Object.entries(KINDS).filter(([kind, def]) => def.group === group && hit(kind, def)) })).filter((g) => g.kinds.length);
+    // Kinds that only exist to recognise imported containers are not offered here.
+    return GROUPS.map((group) => ({ group, kinds: Object.entries(KINDS).filter(([kind, def]) => !def.hidden && def.group === group && hit(kind, def)) })).filter((g) => g.kinds.length);
   }, [query]);
   const first = groups[0]?.kinds[0]?.[0];
 
   const add = (kind) => {
+    // Some services are several containers and are added through a short guide.
+    if (KINDS[kind].guide) {
+      openDialog({ type: 'guide', guide: KINDS[kind].guide });
+      return;
+    }
     addService(kind, placeAt(flow, point));
     closeDialog();
   };

@@ -9,7 +9,7 @@ export const TIERS = [
 ];
 
 const PRESENTATION = new Set(['angular', 'proxy', 'nginx']);
-const DATA = new Set(['postgres', 'mysql', 'mariadb', 'mongo', 'redis', 'mqtt', 'rabbitmq', 'nats', 'meilisearch']);
+const DATA = new Set(['postgres', 'mysql', 'mariadb', 'mongo', 'redis', 'mqtt', 'rabbitmq', 'nats', 'meilisearch', 'clickhouse']);
 
 /** The tier Quay picks from the kind of service, when the user has not chosen one. */
 export function defaultTier(kind) {

@@ -290,6 +290,7 @@ export function actualConfig(inspect) {
     ports: portsFromInspect(inspect),
     mounts: (inspect.Mounts || []).map((m) => m.Destination),
     healthTest: cfg.Healthcheck?.Test || null,
+    configMark: cfg.Labels?.['quay.config'] || '',
   };
 }
 

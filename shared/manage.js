@@ -1,0 +1,256 @@
+// What Quay knows about signing in to the well-known services: which variables hold the
+// login, how another service connects, and the canvas changes behind "set a password",
+// "add a user" and "connect this service". Everything here edits the canvas only; the
+// commands that run inside a live database are in server/manage.js.
+
+const REF = /\$\{\{\s*(?:([A-Za-z0-9_.-]+)\.)?([A-Za-z0-9_]+)\s*\}\}/g;
+
+/** Follows ${{service.KEY}} references and returns the text as the container will see it. */
+export function expand(stack, svc, text, depth = 0) {
+  if (typeof text !== 'string') return '';
+  const out = text.replace(REF, (whole, refSvc, key) => {
+    const target = refSvc ? stack.services.find((s) => s.id === refSvc) : svc;
+    const entry = target?.env.find((e) => e.key === key);
+    if (!entry || depth > 8) return whole;
+    return expand(stack, target, entry.value || '', depth + 1);
+  });
+  return out.replace(/\$\$/g, '$');
+}
+
+export const valueOf = (stack, svc, key) => expand(stack, svc, svc.env.find((e) => e.key === key)?.value || '');
+
+function upsert(svc, key, value, secret = false) {
+  const entry = svc.env.find((e) => e.key === key);
+  if (entry) Object.assign(entry, { value, secret: secret || entry.secret });
+  else svc.env.push({ key, value, secret });
+}
+
+/**
+ * The variables that hold each kind's main login, and how another service reaches it.
+ * `scheme` and `port` build a URL; `urlVar` and `prefix` are the names other services
+ * usually read.
+ */
+export const LOGINS = {
+  postgres: { user: 'POSTGRES_USER', password: 'POSTGRES_PASSWORD', database: 'POSTGRES_DB', scheme: 'postgres', port: 5432, urlVar: 'DATABASE_URL', prefix: 'DB_' },
+  mysql: { user: 'MYSQL_USER', password: 'MYSQL_PASSWORD', database: 'MYSQL_DATABASE', root: 'MYSQL_ROOT_PASSWORD', scheme: 'mysql', port: 3306, urlVar: 'DATABASE_URL', prefix: 'DB_' },
+  mariadb: { user: 'MARIADB_USER', password: 'MARIADB_PASSWORD', database: 'MARIADB_DATABASE', root: 'MARIADB_ROOT_PASSWORD', scheme: 'mysql', port: 3306, urlVar: 'DATABASE_URL', prefix: 'DB_' },
+  mongo: { user: 'MONGO_INITDB_ROOT_USERNAME', password: 'MONGO_INITDB_ROOT_PASSWORD', scheme: 'mongodb', port: 27017, urlVar: 'MONGO_URL', prefix: 'MONGO_', suffix: '/?authSource=admin' },
+  redis: { password: 'REDIS_PASSWORD', scheme: 'redis', port: 6379, urlVar: 'REDIS_URL', prefix: 'REDIS_' },
+  mqtt: { scheme: 'mqtt', port: 1883, urlVar: 'MQTT_URL', prefix: 'MQTT_' },
+  rabbitmq: { user: 'RABBITMQ_DEFAULT_USER', password: 'RABBITMQ_DEFAULT_PASS', scheme: 'amqp', port: 5672, urlVar: 'AMQP_URL', prefix: 'RABBITMQ_' },
+  nats: { scheme: 'nats', port: 4222, urlVar: 'NATS_URL', prefix: 'NATS_' },
+};
+
+/** Kinds whose first-run login lives in variables a person may want to set from one place. */
+export const ADMIN_LOGINS = {
+  ...LOGINS,
+  pgadmin: { user: 'PGADMIN_DEFAULT_EMAIL', password: 'PGADMIN_DEFAULT_PASSWORD' },
+  grafana: { user: 'GF_SECURITY_ADMIN_USER', password: 'GF_SECURITY_ADMIN_PASSWORD' },
+  keycloak: { user: 'KC_BOOTSTRAP_ADMIN_USERNAME', password: 'KC_BOOTSTRAP_ADMIN_PASSWORD' },
+};
+
+export const canManage = (kind) => Boolean(ADMIN_LOGINS[kind]) || kind === 'nestjs' || kind === 'node';
+
+// A password Quay writes into a URL or a start command has to survive both unquoted.
+export const SAFE_PASSWORD = /^[A-Za-z0-9._~-]{4,128}$/;
+export const SAFE_PASSWORD_HINT = 'Use 4 or more letters, digits, dots, dashes, underscores or tildes, so it also works inside a connection URL.';
+const MQTT_USER = /^[A-Za-z0-9_]{1,32}$/;
+
+const servicePort = (svc, fallback) => String(svc.ports.find((p) => p.container)?.container || fallback);
+
+// ---- Redis password -----------------------------------------------------------------------
+
+export const redisHasPassword = (svc) => svc.env.some((e) => e.key === 'REDIS_PASSWORD' && e.value) && /--requirepass\b/.test(svc.command || '');
+
+/**
+ * Makes Redis ask for a password: a secret variable, the start command, the health check,
+ * and every other service's redis:// URL that points here. Returns the variables it changed
+ * in other services, as "service.KEY".
+ */
+export function setRedisPassword(stack, id, password) {
+  const svc = stack.services.find((s) => s.id === id);
+  if (!svc) return [];
+  if (!SAFE_PASSWORD.test(password || '')) throw new Error(SAFE_PASSWORD_HINT);
+  upsert(svc, 'REDIS_PASSWORD', password, true);
+  const base = (svc.command || 'redis-server').replace(/\s*--requirepass\s+\S+/g, '').trim() || 'redis-server';
+  svc.command = `${base} --requirepass \${{REDIS_PASSWORD}}`;
+  if (svc.healthcheck && !svc.healthcheck.disable && /redis-cli/.test(String(svc.healthcheck.test))) {
+    svc.healthcheck.test = 'REDISCLI_AUTH="$${REDIS_PASSWORD}" redis-cli ping | grep -q PONG';
+  }
+  const changed = [];
+  const plain = new RegExp(`redis://(?::[^@/\\s]*@)?${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=[:/]|$)`, 'g');
+  for (const other of stack.services) {
+    if (other.id === id) continue;
+    for (const e of other.env) {
+      if (typeof e.value !== 'string' || !plain.test(e.value)) continue;
+      plain.lastIndex = 0;
+      e.value = e.value.replace(plain, `redis://:\${{${id}.REDIS_PASSWORD}}@${id}`);
+      e.secret = true;
+      changed.push(`${other.id}.${e.key}`);
+    }
+  }
+  return changed;
+}
+
+/** Removes the password again, and takes it back out of the other services' URLs. */
+export function clearRedisPassword(stack, id) {
+  const svc = stack.services.find((s) => s.id === id);
+  if (!svc) return [];
+  svc.env = svc.env.filter((e) => e.key !== 'REDIS_PASSWORD');
+  svc.command = (svc.command || '').replace(/\s*--requirepass\s+\S+/g, '').trim();
+  if (svc.healthcheck && /REDISCLI_AUTH/.test(String(svc.healthcheck.test))) svc.healthcheck.test = 'redis-cli ping | grep -q PONG';
+  const changed = [];
+  const withAuth = `redis://:\${{${id}.REDIS_PASSWORD}}@${id}`;
+  for (const other of stack.services) {
+    for (const e of other.env) {
+      if (typeof e.value === 'string' && e.value.includes(withAuth)) {
+        e.value = e.value.split(withAuth).join(`redis://${id}`);
+        changed.push(`${other.id}.${e.key}`);
+      }
+    }
+  }
+  return changed;
+}
+
+// ---- MQTT (Mosquitto) ---------------------------------------------------------------------
+
+export const mqttManaged = (svc) => svc.volumes.some((v) => v.generated === 'mosquitto.conf');
+
+/** The broker's users. Each one is a secret variable named MQTT_USER_<name>, holding the password. */
+export const mqttUsers = (svc) => svc.env.filter((e) => /^MQTT_USER_[A-Za-z0-9_]+$/.test(e.key)).map((e) => ({ name: e.key.slice('MQTT_USER_'.length), password: e.value }));
+
+export const mqttSettings = (svc) => ({ anonymous: svc.mqtt?.anonymous !== false, websockets: svc.mqtt?.websockets !== false && svc.ports.some((p) => String(p.container) === '9001') });
+
+/** Hands the broker's configuration to Quay: it writes mosquitto.conf and the start script. */
+export function manageMqtt(svc) {
+  if (mqttManaged(svc)) return;
+  svc.volumes = [
+    { type: 'bind', source: './mosquitto.conf', target: '/mosquitto/config/mosquitto.conf', readOnly: true, generated: 'mosquitto.conf' },
+    { type: 'bind', source: './mosquitto-start.sh', target: '/mosquitto/quay-start.sh', readOnly: true, generated: 'mosquitto-start.sh' },
+    ...svc.volumes.filter((v) => v.raw || !['/mosquitto/config/mosquitto.conf', '/mosquitto/config', '/mosquitto/quay-start.sh'].includes(v.target)),
+  ];
+  svc.command = 'sh /mosquitto/quay-start.sh';
+  // A plain port check works whether or not the broker asks for a login.
+  svc.healthcheck = { test: 'nc -z 127.0.0.1 1883 || exit 1', interval: '15s', timeout: '5s', retries: 5, startPeriod: '' };
+  svc.mqtt = { anonymous: svc.mqtt?.anonymous !== false, websockets: svc.mqtt?.websockets !== false };
+}
+
+export function setMqttUser(svc, name, password) {
+  if (!MQTT_USER.test(name || '')) throw new Error('A user name can use letters, digits and underscores, up to 32 characters.');
+  if (!SAFE_PASSWORD.test(password || '')) throw new Error(SAFE_PASSWORD_HINT);
+  manageMqtt(svc);
+  upsert(svc, `MQTT_USER_${name}`, password, true);
+}
+
+export function removeMqttUser(svc, name) {
+  svc.env = svc.env.filter((e) => e.key !== `MQTT_USER_${name}`);
+}
+
+// ---- connecting another service -----------------------------------------------------------
+
+const enc = (v) => encodeURIComponent(v);
+
+/**
+ * How another service on the canvas reaches `svc`. `login` picks who signs in:
+ *   undefined             the main login from the service's own variables (kept as references,
+ *                         so a later password change follows automatically)
+ *   { user, password, database }   a user created by hand, written out literally
+ *   { mqttUser }          one of the broker's users
+ * Returns { url, parts: [{ suffix, value, secret }] }, or null when the kind is not known.
+ */
+export function connectionFor(svc, login) {
+  const def = LOGINS[svc.kind];
+  if (!def) return null;
+  const port = servicePort(svc, def.port);
+  const ref = (key) => `\${{${svc.id}.${key}}}`;
+  const has = (key) => Boolean(key) && svc.env.some((e) => e.key === key);
+  let user = '';
+  let password = '';
+  let database = '';
+  if (login?.mqttUser) {
+    user = login.mqttUser;
+    password = ref(`MQTT_USER_${login.mqttUser}`);
+  } else if (login?.user) {
+    user = login.user;
+    password = login.password || '';
+    database = login.database || '';
+  } else {
+    if (has(def.user)) user = ref(def.user);
+    if (has(def.password) && (svc.kind !== 'redis' || redisHasPassword(svc))) password = ref(def.password);
+    if (has(def.database)) database = ref(def.database);
+  }
+  // References are left as they are; literal values are escaped for the URL.
+  const inUrl = (v) => (v.startsWith('${{') ? v : enc(v));
+  const auth = user || password ? `${user ? inUrl(user) : ''}${password ? `:${inUrl(password)}` : ''}@` : '';
+  const path = database ? `/${inUrl(database)}` : '';
+  const url = `${def.scheme}://${auth}${svc.id}:${port}${path}${!database && def.suffix ? def.suffix : ''}`;
+  const parts = [
+    { suffix: 'HOST', value: svc.id, secret: false },
+    { suffix: 'PORT', value: port, secret: false },
+  ];
+  if (user) parts.push({ suffix: svc.kind === 'mqtt' ? 'USERNAME' : 'USER', value: user, secret: false });
+  if (password) parts.push({ suffix: 'PASSWORD', value: password, secret: true });
+  if (database) parts.push({ suffix: 'NAME', value: database, secret: false });
+  return { url, parts, hasSecret: Boolean(password) };
+}
+
+/**
+ * Gives `targetId` what it needs to reach `sourceId`: one URL variable, or separate host,
+ * port, user and password variables, plus the dependency line. Returns the variable names.
+ */
+export function connectService(stack, sourceId, targetId, { mode = 'url', name, login } = {}) {
+  const source = stack.services.find((s) => s.id === sourceId);
+  const target = stack.services.find((s) => s.id === targetId);
+  if (!source || !target || source === target) return [];
+  const conn = connectionFor(source, login);
+  if (!conn) return [];
+  const def = LOGINS[source.kind];
+  const set = [];
+  if (mode === 'parts') {
+    const prefix = (name || def.prefix).toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+    for (const part of conn.parts) {
+      upsert(target, `${prefix}${part.suffix}`, part.value, part.secret);
+      set.push(`${prefix}${part.suffix}`);
+    }
+  } else {
+    const key = (name || def.urlVar).toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+    upsert(target, key, conn.url, conn.hasSecret);
+    set.push(key);
+  }
+  if (!target.dependsOn.some((d) => d.service === sourceId)) target.dependsOn.push({ service: sourceId, condition: 'auto' });
+  return set;
+}
+
+// ---- observability for an app -------------------------------------------------------------
+
+/** The two keys the NestJS Observe SDK reads. The values come from the Observe dashboard. */
+export function addObserveKeys(svc) {
+  if (!svc.env.some((e) => e.key === 'OBSERVE_APP_KEY')) svc.env.push({ key: 'OBSERVE_APP_KEY', value: '', secret: true });
+  if (!svc.env.some((e) => e.key === 'OBSERVE_APP_SECRET')) svc.env.push({ key: 'OBSERVE_APP_SECRET', value: '', secret: true });
+}
+
+export const hasObserveKeys = (svc) => svc.env.some((e) => e.key === 'OBSERVE_APP_KEY');
+
+/** OpenTelemetry collectors on the canvas (SigNoz's ingester, or any collector) that an app can send to. */
+export const collectorsOn = (stack) => stack.services.filter((s) => s.kind === 'otelcol');
+
+/**
+ * Points an app's OpenTelemetry exporter at a collector on the canvas, and joins the
+ * collector's network when it lives on one of its own (as SigNoz's does).
+ */
+export function sendTelemetryTo(stack, appId, collectorId) {
+  const app = stack.services.find((s) => s.id === appId);
+  const collector = stack.services.find((s) => s.id === collectorId);
+  if (!app || !collector) return;
+  upsert(app, 'OTEL_EXPORTER_OTLP_ENDPOINT', `http://${collector.id}:4318`);
+  upsert(app, 'OTEL_EXPORTER_OTLP_PROTOCOL', 'http/protobuf');
+  upsert(app, 'OTEL_SERVICE_NAME', app.id);
+  if (!app.dependsOn.some((d) => d.service === collectorId)) app.dependsOn.push({ service: collectorId, condition: 'service_started' });
+  const theirs = collector.extra?.networks;
+  const names = Array.isArray(theirs) ? theirs : theirs && typeof theirs === 'object' ? Object.keys(theirs) : [];
+  if (names.length) {
+    const mine = app.extra?.networks;
+    const current = Array.isArray(mine) ? mine : mine && typeof mine === 'object' ? Object.keys(mine) : ['default'];
+    app.extra = { ...(app.extra || {}), networks: [...new Set([...current, ...names])] };
+  }
+}

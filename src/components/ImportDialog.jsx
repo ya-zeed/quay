@@ -6,7 +6,7 @@ import { useStore } from '../store.js';
 import Dialog from './Dialog.jsx';
 import KindIcon from './KindIcon.jsx';
 
-export default function ImportDialog({ initial = 'docker' }) {
+export default function ImportDialog({ initial = 'docker', add = false }) {
   const stack = useStore((s) => s.stack);
   const connected = useStore((s) => s.runtime.docker.connected);
   const dockerError = useStore((s) => s.runtime.docker.error);
@@ -20,7 +20,8 @@ export default function ImportDialog({ initial = 'docker' }) {
   const [picked, setPicked] = useState(new Set());
   const [text, setText] = useState('');
   const [parseError, setParseError] = useState('');
-  const [replace, setReplace] = useState(true);
+  const [replace, setReplace] = useState(!add);
+  const [folder, setFolder] = useState('');
   const fileInput = useRef(null);
 
   useEffect(() => {
@@ -85,11 +86,30 @@ export default function ImportDialog({ initial = 'docker' }) {
   const importCompose = () => {
     try {
       const parsed = parseCompose(text);
+      const dir = folder.trim().replace(/[\\/]+$/, '');
       if (replace) {
-        replaceStack({ ...parsed, name: parsed.name || stack.name });
+        replaceStack({ ...parsed, name: parsed.name || stack.name, projectDir: dir || parsed.projectDir || '' });
         notify(`Canvas replaced with ${parsed.services.length} services.`);
         closeDialog();
-      } else finish(parsed.services);
+      } else {
+        // The canvas keeps its own project folder, so files this compose file mounts by a
+        // relative path are pinned to the folder the file came from.
+        if (dir) {
+          for (const svc of parsed.services) {
+            for (const v of svc.volumes) {
+              if (!v.raw && v.type === 'bind' && /^\.{1,2}(\/|$)/.test(v.source || '')) v.source = `${dir}/${v.source.replace(/^\.\//, '')}`;
+            }
+          }
+        }
+        // Networks and named volumes the file declares come along with its services.
+        const top = parsed.extraTop || {};
+        if (Object.keys(top).length) {
+          const merged = { ...(stack.extraTop || {}) };
+          for (const [key, value] of Object.entries(top)) merged[key] = value && typeof value === 'object' && !Array.isArray(value) ? { ...(merged[key] || {}), ...value } : value;
+          useStore.getState().setStackField('extraTop', merged);
+        }
+        finish(parsed.services);
+      }
     } catch (err) {
       setParseError(err.message);
     }
@@ -174,6 +194,11 @@ export default function ImportDialog({ initial = 'docker' }) {
             spellCheck={false}
           />
           {parseError ? <p className="field-error">{parseError}</p> : null}
+          <label className="field">
+            <span className="field-label">Folder this file is in (optional)</span>
+            <input className="input mono" value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="/home/you/signoz/pours/deployment" spellCheck={false} autoComplete="off" />
+            <span className="field-hint">Needed when the file mounts configuration files by a relative path such as ./config.yaml, so Quay can find them when it deploys.</span>
+          </label>
           <input ref={fileInput} type="file" accept=".yml,.yaml,text/yaml,text/plain" hidden onChange={(e) => readFile(e.target.files[0])} />
           <button type="button" className="btn" onClick={() => fileInput.current?.click()}><FileUp size={14} />Choose a file</button>
         </div>

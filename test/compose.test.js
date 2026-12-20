@@ -145,7 +145,9 @@ test('deploy notes list images, secrets, host folders and start order', async ()
   const notes = buildHandoff(stack, options, built);
   assert.match(notes, /`postgres:16-alpine` \(postgres\)/);
   assert.match(notes, /`POSTGRES_PASSWORD`, used by postgres, api-1, api-2, nanomdm/);
-  assert.match(notes, /`\.\/mosquitto\/mosquitto\.conf` → `\/mosquitto\/config\/mosquitto\.conf` in mqtt \(read-only\)/);
+  assert.match(notes, /`\.\/nanomdm\/certs` → `\/app\/certs` in nanomdm \(read-only\)/);
+  // The broker's configuration is written by Quay: listed as a generated file, not as something to bring.
+  assert.match(notes, /\| `mosquitto\.conf` \| Generated configuration/);
   assert.match(notes, /`8080:80` \(web\)/);
   assert.ok(!/5432:5432/.test(notes));
   assert.match(notes, /postgres → redis → mqtt → api-1/);
@@ -235,7 +237,7 @@ test('proxy routes produce a Caddyfile and take web ports off the host in produc
   assert.deepEqual(doc.services.mqtt.ports, ['1883:1883']);
   assert.equal(doc.services.proxy.depends_on.web.condition, 'service_started');
   assert.ok(doc.services.proxy.volumes.includes('./Caddyfile:/etc/caddy/Caddyfile:ro'));
-  assert.deepEqual(prod.extraFiles.map((f) => f.name), ['Caddyfile']);
+  assert.ok(prod.extraFiles.some((f) => f.name === 'Caddyfile'));
   assert.ok(prod.issues.some((i) => /placeholder domain/.test(i.message)));
 
   const open = YAML.parse(buildCompose(stack, { proxyOnly: false }).yaml);
@@ -308,7 +310,7 @@ test('nginx routes produce a config that proxies paths and serves files for the 
   const prod = buildCompose(stack);
   const doc = YAML.parse(prod.yaml);
   assert.ok(doc.services.nginx.volumes.includes('./nginx.conf:/etc/nginx/conf.d/default.conf:ro'));
-  assert.deepEqual(prod.extraFiles.map((f) => f.name), ['nginx.conf']);
+  assert.deepEqual(prod.extraFiles.map((f) => f.name).filter((n) => /nginx/.test(n)), ['nginx.conf']);
   // nginx starts once the services it forwards to have started; it does not wait for their health.
   assert.equal(doc.services.nginx.depends_on['api-1'].condition, 'service_started');
   assert.equal(doc.services['api-1'].ports, undefined, 'a routed service stops publishing its own port in production');
@@ -328,7 +330,7 @@ test('nginx routes produce a config that proxies paths and serves files for the 
   const second = createService('nginx', stack.services.map((s) => s.id));
   stack.services.push(second);
   const two = buildCompose(stack);
-  assert.deepEqual(two.extraFiles.map((f) => f.name), ['nginx.conf', 'nginx-2-nginx.conf']);
+  assert.deepEqual(two.extraFiles.map((f) => f.name).filter((n) => /nginx/.test(n)), ['nginx.conf', 'nginx-2-nginx.conf']);
   assert.ok(YAML.parse(two.yaml).services['nginx-2'].volumes.includes('./nginx-2-nginx.conf:/etc/nginx/conf.d/default.conf:ro'));
 });
 
@@ -367,6 +369,8 @@ test('every ready-made service has what it needs and none collides with another'
     assert.ok(GROUPS.includes(KINDS[kind].group), `${kind} is in a known group`);
     assert.ok(KINDS[kind].hint, `${kind} has a one-line description`);
     if (kind === 'custom') continue; // deliberately blank
+    // Kinds that only recognise imported containers, or are added through a guide, have no template.
+    if (KINDS[kind].hidden || KINDS[kind].guide) continue;
     const svc = avoidPortClashes(createService(kind, stack.services.map((s) => s.id)), stack.services);
     stack.services.push(svc);
     assert.ok(svc.ports.length, `${kind} publishes a port`);

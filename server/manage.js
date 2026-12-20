@@ -1,0 +1,298 @@
+// Management actions inside a running database or cache: list and create databases and
+// users, change passwords, flush a cache. Every action is one of a fixed set; names are
+// checked against a strict pattern and values are passed as arguments or variables, never
+// pasted into a shell command.
+import { PassThrough } from 'node:stream';
+import { getDocker } from './docker.js';
+
+class Refused extends Error {
+  constructor(message) {
+    super(message);
+    this.statusCode = 400;
+  }
+}
+const refuse = (message) => new Refused(message);
+
+async function containerEnv(container) {
+  const inspect = await container.inspect();
+  if (!inspect.State?.Running) throw refuse('The container is not running. Start it first.');
+  const env = {};
+  for (const line of inspect.Config?.Env || []) {
+    const i = line.indexOf('=');
+    if (i > 0) env[line.slice(0, i)] = line.slice(i + 1);
+  }
+  return env;
+}
+
+/** Runs one command in a container and returns its exit code and output. */
+async function run(container, { cmd, env = [], user, timeout = 20000 }) {
+  const docker = await getDocker();
+  const exec = await container.exec({ Cmd: cmd, Env: env, User: user, AttachStdout: true, AttachStderr: true });
+  const stream = await exec.start({ hijack: true, stdin: false });
+  const out = [];
+  const err = [];
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  stdout.on('data', (c) => out.push(c));
+  stderr.on('data', (c) => err.push(c));
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      stream.destroy();
+      reject(new Error('The command took too long and was stopped.'));
+    }, timeout);
+    docker.modem.demuxStream(stream, stdout, stderr);
+    stream.on('end', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    stream.on('error', (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+  });
+  const { ExitCode } = await exec.inspect();
+  return { code: ExitCode, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') };
+}
+
+const text = (value, what, max = 256) => {
+  if (typeof value !== 'string' || !value.length) throw refuse(`${what} is missing.`);
+  if (value.length > max || /[\0\r\n]/.test(value)) throw refuse(`${what} cannot contain line breaks and must be at most ${max} characters.`);
+  return value;
+};
+
+// ---- PostgreSQL ---------------------------------------------------------------------------
+
+const PG_NAME = /^[a-z_][a-z0-9_]{0,62}$/;
+const pgName = (value, what) => {
+  if (!PG_NAME.test(value || '')) throw refuse(`${what} can use lowercase letters, digits and underscores, and must start with a letter or underscore.`);
+  return `"${value}"`;
+};
+const pgText = (value, what) => `'${text(value, what).replace(/'/g, "''")}'`;
+const PG_PROTECTED = new Set(['postgres', 'template0', 'template1']);
+
+async function psql(container, env, statements, database = 'template1') {
+  // Inside the official image the local socket trusts the superuser, so no password is needed.
+  const cmd = ['psql', '-X', '-U', env.POSTGRES_USER || 'postgres', '-d', database, '-v', 'ON_ERROR_STOP=1', '-At', '-F', '\t'];
+  for (const sql of statements) cmd.push('-c', sql);
+  const result = await run(container, { cmd });
+  if (result.code !== 0) {
+    const line = (result.stderr || result.stdout).split('\n').find((l) => /ERROR|FATAL|error/.test(l)) || result.stderr.trim() || 'psql failed.';
+    throw refuse(line.replace(/^.*?(ERROR|FATAL):\s*/, '').trim());
+  }
+  return result.stdout;
+}
+
+const postgres = {
+  async info(container) {
+    const env = await containerEnv(container);
+    const out = await psql(container, env, [
+      'SHOW server_version',
+      "SELECT '--'",
+      'SELECT d.datname, pg_database_size(d.datname), r.rolname FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba WHERE NOT d.datistemplate ORDER BY 1',
+      "SELECT '--'",
+      "SELECT rolname, rolsuper FROM pg_roles WHERE rolcanlogin AND rolname !~ '^pg_' ORDER BY 1",
+    ]);
+    const [version, dbs, users] = out.split('\n--\n');
+    const rows = (block) => (block || '').split('\n').filter(Boolean).map((l) => l.split('\t'));
+    return {
+      version: (version || '').trim(),
+      mainUser: env.POSTGRES_USER || 'postgres',
+      databases: rows(dbs).map(([name, size, owner]) => ({ name, size: Number(size), owner, protected: PG_PROTECTED.has(name) })),
+      users: rows(users).map(([name, superuser]) => ({ name, superuser: superuser === 't' })),
+    };
+  },
+  async act(container, { action, name, owner, password, database, user }) {
+    const env = await containerEnv(container);
+    if (action === 'createDatabase') {
+      await psql(container, env, [`CREATE DATABASE ${pgName(name, 'The database name')}${owner ? ` OWNER ${pgName(owner, 'The owner')}` : ''}`]);
+      return `Created database ${name}.`;
+    }
+    if (action === 'dropDatabase') {
+      if (PG_PROTECTED.has(name)) throw refuse(`${name} is a system database and stays.`);
+      await psql(container, env, [`DROP DATABASE ${pgName(name, 'The database name')} WITH (FORCE)`]);
+      return `Deleted database ${name}.`;
+    }
+    if (action === 'createUser') {
+      await psql(container, env, [`CREATE ROLE ${pgName(name, 'The user name')} LOGIN PASSWORD ${pgText(password, 'The password')}`]);
+      if (database) await postgres.act(container, { action: 'grant', database, user: name });
+      return database ? `Created user ${name} with full access to ${database}.` : `Created user ${name}.`;
+    }
+    if (action === 'setPassword') {
+      await psql(container, env, [`ALTER ROLE ${pgName(name, 'The user name')} PASSWORD ${pgText(password, 'The password')}`]);
+      return `Changed the password of ${name}.`;
+    }
+    if (action === 'dropUser') {
+      if (name === (env.POSTGRES_USER || 'postgres')) throw refuse(`${name} is the main user of this database and stays.`);
+      await psql(container, env, [`DROP ROLE ${pgName(name, 'The user name')}`]);
+      return `Deleted user ${name}.`;
+    }
+    if (action === 'grant') {
+      const db = pgName(database, 'The database name');
+      const who = pgName(user, 'The user name');
+      await psql(container, env, [`GRANT ALL PRIVILEGES ON DATABASE ${db} TO ${who}`]);
+      // Since PostgreSQL 15 a user also needs rights on the public schema to create tables.
+      await psql(container, env, [`GRANT ALL ON SCHEMA public TO ${who}`], database);
+      return `${user} now has full access to ${database}.`;
+    }
+    throw refuse('Unknown action.');
+  },
+};
+
+// ---- MySQL and MariaDB --------------------------------------------------------------------
+
+const MY_NAME = /^[A-Za-z0-9_]{1,64}$/;
+const myName = (value, what) => {
+  if (!MY_NAME.test(value || '')) throw refuse(`${what} can use letters, digits and underscores.`);
+  return value;
+};
+const myHost = (value) => {
+  const host = value || '%';
+  if (!/^[A-Za-z0-9_.%:-]{1,255}$/.test(host)) throw refuse('The host part of the user is not valid.');
+  return host;
+};
+const myText = (value, what) => `'${text(value, what).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+const MY_SYSTEM_DB = new Set(['mysql', 'information_schema', 'performance_schema', 'sys']);
+const MY_SYSTEM_USER = new Set(['mysql.sys', 'mysql.session', 'mysql.infoschema', 'mariadb.sys', 'healthcheck']);
+
+async function mysqlRun(container, env, sql) {
+  const rootPassword = env.MYSQL_ROOT_PASSWORD ?? env.MARIADB_ROOT_PASSWORD ?? '';
+  // MariaDB 11 ships its client as "mariadb"; MySQL ships "mysql". The statement travels in a
+  // variable, so the shell never parses it.
+  const result = await run(container, {
+    cmd: ['sh', '-c', 'if command -v mariadb >/dev/null 2>&1; then c=mariadb; else c=mysql; fi; exec "$c" -uroot -N -B -e "$QUAY_SQL"'],
+    env: [`MYSQL_PWD=${rootPassword}`, `QUAY_SQL=${sql}`],
+  });
+  if (result.code !== 0) {
+    const line = result.stderr.split('\n').find((l) => /^ERROR/.test(l)) || result.stderr.trim() || 'The database client failed.';
+    if (/Access denied/.test(line)) throw refuse('The root password in this container no longer matches the database, so Quay cannot sign in.');
+    throw refuse(line.replace(/^ERROR \d+ \([^)]*\)( at line \d+)?:\s*/, '').trim());
+  }
+  return result.stdout;
+}
+
+const mysql = {
+  async info(container) {
+    const env = await containerEnv(container);
+    const rows = async (sql) => (await mysqlRun(container, env, sql)).split('\n').filter(Boolean).map((l) => l.split('\t'));
+    const version = await rows('SELECT VERSION()');
+    const dbs = await rows(
+      'SELECT s.schema_name, COALESCE(SUM(t.data_length + t.index_length), 0) FROM information_schema.schemata s ' +
+        'LEFT JOIN information_schema.tables t ON t.table_schema = s.schema_name GROUP BY s.schema_name ORDER BY 1',
+    );
+    const users = await rows('SELECT user, host FROM mysql.user ORDER BY 1, 2');
+    return {
+      version: version[0]?.[0] || '',
+      mainUser: 'root',
+      databases: dbs.filter(([name]) => !MY_SYSTEM_DB.has(name)).map(([name, size]) => ({ name, size: Number(size), owner: '', protected: false })),
+      users: users.filter(([name]) => name && !MY_SYSTEM_USER.has(name)).map(([name, host]) => ({ name, host, superuser: name === 'root' })),
+    };
+  },
+  async act(container, { action, name, host, password, database, user }) {
+    const env = await containerEnv(container);
+    const who = (n, h) => `'${myName(n, 'The user name')}'@'${myHost(h)}'`;
+    if (action === 'createDatabase') {
+      await mysqlRun(container, env, `CREATE DATABASE \`${myName(name, 'The database name')}\` CHARACTER SET utf8mb4`);
+      return `Created database ${name}.`;
+    }
+    if (action === 'dropDatabase') {
+      if (MY_SYSTEM_DB.has(name)) throw refuse(`${name} is a system database and stays.`);
+      await mysqlRun(container, env, `DROP DATABASE \`${myName(name, 'The database name')}\``);
+      return `Deleted database ${name}.`;
+    }
+    if (action === 'createUser') {
+      await mysqlRun(container, env, `CREATE USER ${who(name, host)} IDENTIFIED BY ${myText(password, 'The password')}`);
+      if (database) await mysql.act(container, { action: 'grant', database, user: name, host });
+      return database ? `Created user ${name} with full access to ${database}.` : `Created user ${name}.`;
+    }
+    if (action === 'setPassword') {
+      // Changing root here would lock Quay out until the next deploy, so root is set through the variable.
+      if (name === 'root') throw refuse('Change the root password in Variables, then redeploy.');
+      await mysqlRun(container, env, `ALTER USER ${who(name, host)} IDENTIFIED BY ${myText(password, 'The password')}`);
+      return `Changed the password of ${name}.`;
+    }
+    if (action === 'dropUser') {
+      if (name === 'root') throw refuse('root is the main user of this database and stays.');
+      await mysqlRun(container, env, `DROP USER ${who(name, host)}`);
+      return `Deleted user ${name}.`;
+    }
+    if (action === 'grant') {
+      await mysqlRun(container, env, `GRANT ALL PRIVILEGES ON \`${myName(database, 'The database name')}\`.* TO ${who(user, host)}`);
+      return `${user} now has full access to ${database}.`;
+    }
+    throw refuse('Unknown action.');
+  },
+};
+
+// ---- Redis --------------------------------------------------------------------------------
+
+async function redisCli(container, args) {
+  // The password, when Quay set one, is in the container's REDIS_PASSWORD variable.
+  const result = await run(container, {
+    cmd: ['sh', '-c', 'if [ -n "$REDIS_PASSWORD" ]; then export REDISCLI_AUTH="$REDIS_PASSWORD"; fi; exec redis-cli "$@"', 'redis-cli', ...args],
+  });
+  const out = result.stdout.trim();
+  // Only the reply itself counts: INFO lists past NOAUTH errors among its statistics.
+  const refused = /^(\(error\) )?(NOAUTH|WRONGPASS)|^AUTH failed/;
+  if (refused.test(out) || refused.test(result.stderr.trim())) {
+    throw refuse('This Redis asks for a password Quay does not know. Set the password from this panel and redeploy, so Quay and Redis agree.');
+  }
+  if (result.code !== 0 || /^\(error\)|^ERR /.test(out)) throw refuse(out.replace(/^\(error\)\s*/, '') || result.stderr.trim() || 'redis-cli failed.');
+  return out;
+}
+
+const redis = {
+  async info(container) {
+    await containerEnv(container);
+    const raw = await redisCli(container, ['INFO']);
+    const map = {};
+    for (const line of raw.split('\n')) {
+      const i = line.indexOf(':');
+      if (i > 0 && !line.startsWith('#')) map[line.slice(0, i)] = line.slice(i + 1).trim();
+    }
+    const databases = Object.entries(map)
+      .filter(([key]) => /^db\d+$/.test(key))
+      .map(([key, value]) => ({ index: Number(key.slice(2)), keys: Number(/keys=(\d+)/.exec(value)?.[1] || 0), expiring: Number(/expires=(\d+)/.exec(value)?.[1] || 0) }));
+    return {
+      version: map.redis_version || map.valkey_version || '',
+      uptimeSeconds: Number(map.uptime_in_seconds || 0),
+      clients: Number(map.connected_clients || 0),
+      memory: map.used_memory_human || '',
+      memoryLimit: map.maxmemory && map.maxmemory !== '0' ? map.maxmemory_human : '',
+      appendOnly: map.aof_enabled === '1',
+      lastSave: Number(map.rdb_last_save_time || 0) * 1000,
+      lastSaveOk: map.rdb_last_bgsave_status !== 'err',
+      keys: databases.reduce((sum, d) => sum + d.keys, 0),
+      databases,
+    };
+  },
+  async act(container, { action }) {
+    await containerEnv(container);
+    if (action === 'save') {
+      await redisCli(container, ['BGSAVE']);
+      return 'Redis is writing a snapshot to disk.';
+    }
+    if (action === 'flushAll') {
+      await redisCli(container, ['FLUSHALL']);
+      return 'Deleted every key.';
+    }
+    throw refuse('Unknown action.');
+  },
+};
+
+const ENGINES = { postgres, mysql, mariadb: mysql, redis };
+
+export async function manageInfo(containerId, kind) {
+  const engine = ENGINES[kind];
+  if (!engine) throw refuse('This kind of service has nothing to manage from here.');
+  const docker = await getDocker();
+  if (!docker) throw new Error('Docker is not running.');
+  return engine.info(docker.getContainer(containerId));
+}
+
+export async function manageAct(containerId, kind, body) {
+  const engine = ENGINES[kind];
+  if (!engine) throw refuse('This kind of service has nothing to manage from here.');
+  const docker = await getDocker();
+  if (!docker) throw new Error('Docker is not running.');
+  return { message: await engine.act(docker.getContainer(containerId), body || {}) };
+}

@@ -83,6 +83,25 @@ Windows). Set `DOCKER_HOST` to point it somewhere else.
   Insight, Mailpit, Gotenberg and Meilisearch; Grafana and Prometheus; Keycloak,
   step-ca and NanoMDM. Each comes with its image, ports, volumes, variables and a
   health check, and a new one never takes a host port another card already uses.
+- **Manage tab**: users, passwords and connections for the well-known services.
+  - PostgreSQL, MySQL and MariaDB: list, create and delete databases and users in the
+    running database, change a password (Quay updates the variable too), give a user
+    access to a database.
+  - Redis: set, change or remove the password. Quay puts it into the start command, the
+    health check and the `redis://` addresses of the services that use it; see keys,
+    memory and persistence, save a snapshot, delete every key.
+  - MQTT: Quay writes the Mosquitto configuration. Choose whether a login is required,
+    switch the WebSocket listener, and add users; each user is a secret variable, so
+    the same users exist on production.
+  - Every database, cache and broker: **Connect a service** writes the address into
+    another service as one URL or as separate host, port, user and password variables,
+    and draws the link. Values are references, so a password changed later follows.
+  - NestJS and Node.js: point the app's OpenTelemetry exporter at a collector on the
+    canvas, or add the keys for NestJS Observe (a hosted service: telemetry leaves
+    your servers).
+- **SigNoz**: Add service → SigNoz walks through generating SigNoz's compose file with
+  its own tool (Foundry) and importing it. Import takes the folder the file is in, so
+  the configuration files it mounts are found, and adds its services next to yours.
 - **Images on this machine**: Add service → From an image on this machine lists every
   image Docker already has, with size, age and what uses it. Adding one fills in the
   ports and volumes the image declares. The same list sets the image of an existing

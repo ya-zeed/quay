@@ -1,0 +1,172 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import YAML from 'yaml';
+import { buildCompose, buildMosquittoConf, configFingerprint, parseCompose } from '../shared/compose.js';
+import { createService, starterStack } from '../shared/templates.js';
+import {
+  addObserveKeys, clearRedisPassword, collectorsOn, connectService, connectionFor, expand, mqttManaged, mqttUsers, redisHasPassword, removeMqttUser,
+  sendTelemetryTo, setMqttUser, setRedisPassword, valueOf,
+} from '../shared/manage.js';
+
+const find = (stack, id) => stack.services.find((s) => s.id === id);
+const envOf = (svc, key) => svc.env.find((e) => e.key === key);
+
+test('a Redis password reaches the start command, the health check and every service that uses Redis', () => {
+  const stack = starterStack();
+  const redis = find(stack, 'redis');
+  assert.equal(redisHasPassword(redis), false);
+
+  const changed = setRedisPassword(stack, 'redis', 'S3cret-pass_1');
+  assert.deepEqual(changed, ['api-1.REDIS_URL', 'api-2.REDIS_URL']);
+  assert.equal(redisHasPassword(redis), true);
+  assert.equal(redis.command, 'redis-server --appendonly yes --requirepass ${{REDIS_PASSWORD}}');
+  assert.equal(envOf(redis, 'REDIS_PASSWORD').secret, true);
+  assert.equal(envOf(find(stack, 'api-1'), 'REDIS_URL').value, 'redis://:${{redis.REDIS_PASSWORD}}@redis:6379');
+  assert.equal(valueOf(stack, find(stack, 'api-1'), 'REDIS_URL'), 'redis://:S3cret-pass_1@redis:6379');
+
+  // In the production file the password is not written anywhere: every place reads it from .env.
+  const prod = buildCompose(stack);
+  const doc = YAML.parse(prod.yaml);
+  assert.equal(doc.services.redis.command, 'redis-server --appendonly yes --requirepass ${REDIS_PASSWORD}');
+  assert.deepEqual(doc.services.redis.healthcheck.test, ['CMD-SHELL', 'REDISCLI_AUTH="$${REDIS_PASSWORD}" redis-cli ping | grep -q PONG']);
+  assert.equal(doc.services['api-1'].environment.REDIS_URL, 'redis://:${REDIS_PASSWORD}@redis:6379');
+  assert.doesNotMatch(prod.yaml, /S3cret-pass_1/);
+  assert.match(prod.env, /REDIS_PASSWORD=S3cret-pass_1/);
+
+  // Changing it again does not stack a second flag; removing it puts everything back.
+  setRedisPassword(stack, 'redis', 'Another-one_2');
+  assert.equal(redis.command.match(/--requirepass/g).length, 1);
+  assert.deepEqual(clearRedisPassword(stack, 'redis'), ['api-1.REDIS_URL', 'api-2.REDIS_URL']);
+  assert.equal(redis.command, 'redis-server --appendonly yes');
+  assert.equal(envOf(find(stack, 'api-1'), 'REDIS_URL').value, 'redis://redis:6379');
+  assert.equal(redis.healthcheck.test, 'redis-cli ping | grep -q PONG');
+
+  // A password that would break a URL or the start command is refused.
+  assert.throws(() => setRedisPassword(stack, 'redis', 'has space'), /letters, digits/);
+  assert.throws(() => setRedisPassword(stack, 'redis', 'p@ss/word'), /letters, digits/);
+});
+
+test('MQTT users are secret variables, written into a configuration Quay generates', () => {
+  const stack = starterStack();
+  const mqtt = find(stack, 'mqtt');
+  assert.equal(mqttManaged(mqtt), true);
+  assert.match(buildMosquittoConf(mqtt), /listener 1883\n/);
+  assert.match(buildMosquittoConf(mqtt), /listener 9001\nprotocol websockets/);
+  assert.match(buildMosquittoConf(mqtt), /allow_anonymous true/);
+  assert.doesNotMatch(buildMosquittoConf(mqtt), /password_file/);
+  const before = configFingerprint(mqtt);
+
+  setMqttUser(mqtt, 'sensor_1', 'Dev1ce-pass');
+  mqtt.mqtt.anonymous = false;
+  assert.deepEqual(mqttUsers(mqtt), [{ name: 'sensor_1', password: 'Dev1ce-pass' }]);
+  assert.match(buildMosquittoConf(mqtt), /allow_anonymous false\npassword_file \/mosquitto\/quay-passwd/);
+  assert.notEqual(configFingerprint(mqtt), before, 'a changed configuration changes the mark that triggers a recreate');
+  assert.throws(() => setMqttUser(mqtt, 'bad name', 'Dev1ce-pass'), /letters, digits and underscores/);
+  assert.throws(() => setMqttUser(mqtt, 'ok', 'x y'), /letters, digits/);
+
+  const prod = buildCompose(stack);
+  const doc = YAML.parse(prod.yaml);
+  assert.equal(doc.services.mqtt.command, 'sh /mosquitto/quay-start.sh');
+  assert.ok(doc.services.mqtt.volumes.includes('./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro'));
+  assert.ok(doc.services.mqtt.volumes.includes('./mosquitto-start.sh:/mosquitto/quay-start.sh:ro'));
+  assert.equal(doc.services.mqtt.environment.MQTT_USER_sensor_1, '${MQTT_USER_sensor_1}');
+  assert.match(prod.env, /MQTT_USER_sensor_1=Dev1ce-pass/);
+  const files = Object.fromEntries(prod.extraFiles.map((f) => [f.name, f.text]));
+  assert.match(files['mosquitto-start.sh'], /mosquitto_passwd -U "\$P"/);
+  assert.match(files['mosquitto-start.sh'], /exec mosquitto -c \/mosquitto\/config\/mosquitto\.conf/);
+
+  // A broker that asks for a login but has no users is flagged before it reaches production.
+  removeMqttUser(mqtt, 'sensor_1');
+  assert.ok(buildCompose(stack).issues.some((i) => i.level === 'error' && /asks for a login but has no users/.test(i.message)));
+
+  // An older canvas that mounts its own mosquitto.conf is left alone until a user is added.
+  const own = createService('mqtt', []);
+  own.volumes = [{ type: 'bind', source: './mosquitto/mosquitto.conf', target: '/mosquitto/config/mosquitto.conf', readOnly: true }, { type: 'volume', source: 'mosquitto-data', target: '/mosquitto/data', readOnly: false }];
+  own.command = '';
+  assert.equal(mqttManaged(own), false);
+  setMqttUser(own, 'app', 'App-pass_9');
+  assert.equal(mqttManaged(own), true);
+  assert.equal(own.volumes.filter((v) => v.target === '/mosquitto/config/mosquitto.conf').length, 1);
+  assert.ok(own.volumes.some((v) => v.target === '/mosquitto/data'), 'the data volume is kept');
+});
+
+test('connecting a service writes the address as references, as one variable or several', () => {
+  const stack = starterStack();
+  const web = find(stack, 'web');
+
+  // One address, kept as references so a later password change follows.
+  assert.deepEqual(connectService(stack, 'postgres', 'web'), ['DATABASE_URL']);
+  assert.equal(envOf(web, 'DATABASE_URL').value, 'postgres://${{postgres.POSTGRES_USER}}:${{postgres.POSTGRES_PASSWORD}}@postgres:5432/${{postgres.POSTGRES_DB}}');
+  assert.equal(envOf(web, 'DATABASE_URL').secret, true);
+  assert.ok(web.dependsOn.some((d) => d.service === 'postgres'), 'the dependency line is drawn');
+  assert.equal(valueOf(stack, web, 'DATABASE_URL'), 'postgres://app:change-me@postgres:5432/app');
+  envOf(find(stack, 'postgres'), 'POSTGRES_PASSWORD').value = 'rotated';
+  assert.equal(valueOf(stack, web, 'DATABASE_URL'), 'postgres://app:rotated@postgres:5432/app');
+
+  // Separate variables, with a prefix of the user's choosing.
+  assert.deepEqual(connectService(stack, 'postgres', 'web', { mode: 'parts', name: 'pg_' }), ['PG_HOST', 'PG_PORT', 'PG_USER', 'PG_PASSWORD', 'PG_NAME']);
+  assert.equal(envOf(web, 'PG_HOST').value, 'postgres');
+  assert.equal(envOf(web, 'PG_PASSWORD').secret, true);
+  assert.equal(envOf(web, 'PG_HOST').secret, false);
+
+  // A user created by hand is written out literally, escaped for the URL.
+  const conn = connectionFor(find(stack, 'postgres'), { user: 'reporter', password: 'p@ss/w:rd', database: 'reports' });
+  assert.equal(conn.url, 'postgres://reporter:p%40ss%2Fw%3Ard@postgres:5432/reports');
+
+  // MQTT with one of the broker's users; Redis with and without a password.
+  const mqtt = find(stack, 'mqtt');
+  setMqttUser(mqtt, 'api', 'Api-pass_1');
+  assert.equal(connectionFor(mqtt, { mqttUser: 'api' }).url, 'mqtt://api:${{mqtt.MQTT_USER_api}}@mqtt:1883');
+  assert.equal(connectionFor(mqtt).url, 'mqtt://mqtt:1883');
+  assert.equal(connectionFor(find(stack, 'redis')).url, 'redis://redis:6379');
+  setRedisPassword(stack, 'redis', 'Redis-pass_1');
+  assert.equal(connectionFor(find(stack, 'redis')).url, 'redis://:${{redis.REDIS_PASSWORD}}@redis:6379');
+  assert.equal(expand(stack, find(stack, 'redis'), connectionFor(find(stack, 'redis')).url), 'redis://:Redis-pass_1@redis:6379');
+
+  // The other well-known kinds.
+  assert.equal(connectionFor(createService('mysql', [])).url, 'mysql://${{mysql.MYSQL_USER}}:${{mysql.MYSQL_PASSWORD}}@mysql:3306/${{mysql.MYSQL_DATABASE}}');
+  assert.equal(connectionFor(createService('mongo', [])).url, 'mongodb://${{mongo.MONGO_INITDB_ROOT_USERNAME}}:${{mongo.MONGO_INITDB_ROOT_PASSWORD}}@mongo:27017/?authSource=admin');
+  assert.equal(connectionFor(createService('rabbitmq', [])).url, 'amqp://${{rabbitmq.RABBITMQ_DEFAULT_USER}}:${{rabbitmq.RABBITMQ_DEFAULT_PASS}}@rabbitmq:5672');
+  assert.equal(connectionFor(createService('nats', [])).url, 'nats://nats:4222');
+  assert.equal(connectionFor(createService('nginx', [])), null);
+
+  // Everything written above still exports without errors.
+  assert.deepEqual(buildCompose(stack).issues.filter((i) => i.level === 'error'), []);
+});
+
+test("SigNoz's generated compose file imports with its parts recognised, and an app can be pointed at its collector", () => {
+  const parsed = parseCompose(fs.readFileSync(new URL('./fixtures/signoz-compose.yaml', import.meta.url), 'utf8'));
+  const kinds = Object.fromEntries(parsed.services.map((s) => [s.id, s.kind]));
+  assert.deepEqual(kinds, {
+    ingester: 'otelcol',
+    'signoz-metastore-postgres-0': 'postgres',
+    'signoz-signoz-0': 'signoz',
+    'signoz-telemetrystore-clickhouse-0-0': 'clickhouse',
+    'signoz-telemetrystore-clickhouse-user-scripts': 'clickhouse',
+  });
+
+  // Added next to the user's own services, as the import does.
+  const stack = starterStack();
+  stack.services.push(...parsed.services);
+  stack.extraTop = parsed.extraTop;
+  assert.deepEqual(collectorsOn(stack).map((s) => s.id), ['ingester']);
+
+  sendTelemetryTo(stack, 'api-1', 'ingester');
+  const api = find(stack, 'api-1');
+  assert.equal(envOf(api, 'OTEL_EXPORTER_OTLP_ENDPOINT').value, 'http://ingester:4318');
+  assert.equal(envOf(api, 'OTEL_SERVICE_NAME').value, 'api-1');
+  // SigNoz lives on its own network; the app joins it and keeps the default one.
+  assert.deepEqual(api.extra.networks, ['default', 'signoz-network']);
+
+  const doc = YAML.parse(buildCompose(stack, { mode: 'local', externalizeSecrets: false }).yaml);
+  assert.deepEqual(doc.services['api-1'].networks, ['default', 'signoz-network']);
+  assert.equal(doc.services['api-1'].depends_on.ingester.condition, 'service_started');
+  assert.deepEqual(doc.networks, { 'signoz-network': { name: 'signoz-network' } });
+  assert.deepEqual(doc.services.ingester.entrypoint, ['/bin/sh']);
+
+  addObserveKeys(api);
+  addObserveKeys(api);
+  assert.equal(api.env.filter((e) => e.key.startsWith('OBSERVE_APP_')).length, 2);
+  assert.ok(api.env.filter((e) => e.key.startsWith('OBSERVE_APP_')).every((e) => e.secret));
+});

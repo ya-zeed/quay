@@ -272,6 +272,9 @@ export const useStore = create((set, get) => {
 
     setStackField: (key, value) => mutate((stack) => { stack[key] = value; }),
 
+    // One undoable change that may touch several services at once.
+    editStack: (fn) => mutate(fn),
+
     updateService: (id, fn) => mutate((stack) => {
       const svc = stack.services.find((s) => s.id === id);
       if (svc) fn(svc);
