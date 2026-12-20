@@ -217,6 +217,7 @@ async function describe(docker, summary) {
     state: state.Status,
     health: state.Health?.Status || null,
     healthOutput: lastHealth && lastHealth.ExitCode !== 0 ? String(lastHealth.Output || '').trim().split('\n').pop().slice(0, 200) : '',
+    healthFailing: state.Health?.FailingStreak || 0,
     exitCode: state.ExitCode ?? null,
     oomKilled: Boolean(state.OOMKilled),
     error: state.Error || '',
@@ -288,6 +289,7 @@ export function actualConfig(inspect) {
     restart: inspect.HostConfig?.RestartPolicy?.Name || 'no',
     ports: portsFromInspect(inspect),
     mounts: (inspect.Mounts || []).map((m) => m.Destination),
+    healthTest: cfg.Healthcheck?.Test || null,
   };
 }
 

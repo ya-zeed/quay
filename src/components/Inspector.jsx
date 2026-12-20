@@ -2,8 +2,9 @@ import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import YAML from 'yaml';
 import { ClipboardPaste, Eye, EyeOff, HardDrive, Link2, Lock, LockOpen, Maximize2, Minimize2, Play, Plus, Rocket, RotateCw, Square, Trash2, X } from 'lucide-react';
 import { KINDS } from '../../shared/templates.js';
+import { TIERS, defaultTier } from '../../shared/tiers.js';
 import { looksSecret } from '../../shared/compose.js';
-import { STATUS_TEXT, STATUS_TONE, activityFor, certLevel, certTimeLeft, findPortConflicts, findProblems, isUp, probeName, statusOf } from '../../shared/runtime.js';
+import { STATUS_TEXT, STATUS_TONE, activityFor, certLevel, certTimeLeft, findPortConflicts, findProblems, healthCommand, isUp, probeName, statusOf } from '../../shared/runtime.js';
 import { useStore } from '../store.js';
 import { bytes, clockTime, percent, since } from '../format.js';
 import KindIcon from './KindIcon.jsx';
@@ -89,7 +90,9 @@ function Overview({ svc }) {
               {!docker.connected
                 ? 'Start Docker to see this service.'
                 : up
-                  ? `Up for ${since(c.startedAt)}`
+                  ? status === 'starting' && c.health === 'starting'
+                    ? `Up for ${since(c.startedAt)}, waiting for its health check to pass`
+                    : `Up for ${since(c.startedAt)}`
                   : c
                     ? `Stopped ${since(c.finishedAt)} ago, exit code ${c.exitCode}`
                     : 'No container exists for this service yet.'}
@@ -431,6 +434,7 @@ function Settings({ svc }) {
   const notify = useStore((s) => s.notify);
   const openDialog = useStore((s) => s.openDialog);
   const connected = useStore((s) => s.runtime.docker.connected);
+  const setTier = useStore((s) => s.setTier);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [extraText, setExtraText] = useState('');
   const [extraError, setExtraError] = useState('');
@@ -464,6 +468,15 @@ function Settings({ svc }) {
         <Field label="Type">
           <select className="input" value={svc.kind} onChange={(e) => update((s) => { s.kind = e.target.value; })}>
             {Object.entries(KINDS).map(([k, def]) => <option key={k} value={k}>{def.label}</option>)}
+          </select>
+        </Field>
+      </section>
+
+      <section>
+        <Field label="Tier" hint="Where this service sits in the three-tier view. Switch that view on with Tiers in the top bar.">
+          <select className="input" value={svc.tier || ''} onChange={(e) => setTier(svc.id, e.target.value)}>
+            <option value="">Automatic ({TIERS.find((t) => t.id === defaultTier(svc.kind)).label})</option>
+            {TIERS.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
           </select>
         </Field>
       </section>
@@ -575,6 +588,16 @@ function Settings({ svc }) {
             <Field label="Command" hint="Healthy when it exits with 0." wide>
               <Commit mono value={Array.isArray(h.test) ? h.test.slice(1).join(' ') : h.test} placeholder="wget -qO- http://127.0.0.1:3000/health || exit 1" onCommit={(v) => update((s) => { s.healthcheck.test = v; })} />
             </Field>
+            <div className="btn-row preset-row">
+              <span className="muted">Write it for me:</span>
+              <button type="button" className="btn" title="Passes as soon as the port accepts connections. Works for HTTP and HTTPS, whatever the routes are." onClick={() => update((s) => { s.healthcheck.test = healthCommand(s, 'port'); })}>Port answers</button>
+              <button type="button" className="btn" title="Passes when the server answers a plain HTTP request" onClick={() => update((s) => { s.healthcheck.test = healthCommand(s, 'http'); })}>HTTP answers</button>
+              <button type="button" className="btn" title="Passes when the server answers an HTTPS request. The certificate is not checked." onClick={() => update((s) => { s.healthcheck.test = healthCommand(s, 'https'); })}>HTTPS answers</button>
+            </div>
+            <p className="field-hint">
+              These use the first port under Ports. Node apps are checked with node itself; other images with wget or nc, which Alpine images include.
+              A service stays on “Starting” until this command passes, so it must call the port the app really listens on.
+            </p>
             <div className="grid4">
               <Field label="Every"><Commit mono value={h.interval} placeholder="10s" onCommit={(v) => update((s) => { s.healthcheck.interval = v.trim(); })} /></Field>
               <Field label="Timeout"><Commit mono value={h.timeout} placeholder="5s" onCommit={(v) => update((s) => { s.healthcheck.timeout = v.trim(); })} /></Field>

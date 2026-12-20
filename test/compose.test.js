@@ -392,3 +392,89 @@ test('every ready-made service has what it needs and none collides with another'
   assert.equal(detectKind('grafana/loki:3'), 'custom');
   assert.equal(detectKind('mongo-express:1'), 'custom');
 });
+
+test('a service stuck on Starting says why, and a health check on the wrong port is flagged', async () => {
+  const { findProblems, healthCheckMismatch, healthCommand, statusOf } = await import('../shared/runtime.js');
+  const { createService } = await import('../shared/templates.js');
+
+  // A NestJS app moved to HTTPS on 3333 while its check still calls http://127.0.0.1:3000.
+  const api = createService('nestjs', [], 'api');
+  api.ports = [{ host: '3333', container: '3333', access: 'public', protocol: 'tcp', hostIp: '' }];
+  api.env.find((e) => e.key === 'PORT').value = '3333';
+  api.healthcheck.test = 'wget -qO- http://127.0.0.1:3000/health || exit 1';
+  assert.match(healthCheckMismatch(api), /calls port 3000, but this service's port is 3333/);
+
+  const container = { state: 'running', health: 'starting', healthOutput: "wget: can't connect to remote host (127.0.0.1): Connection refused", healthFailing: 3, startedAt: new Date(Date.now() - 120000).toISOString() };
+  assert.equal(statusOf(container), 'starting');
+  const problems = findProblems({ services: [api] }, { api: container }).map((p) => p.message);
+  assert.ok(problems.some((m) => /health check has not passed yet \(3 tries\): wget: can't connect/.test(m)));
+  assert.ok(problems.some((m) => /calls port 3000/.test(m)));
+  assert.ok(buildCompose({ name: 'x', services: [api] }).issues.some((i) => /calls port 3000/.test(i.message)));
+
+  // The written-for-me commands use the real port, and node for Node apps.
+  assert.match(healthCommand(api, 'port'), /^node -e "require\('net'\)\.connect\(3333,'127\.0\.0\.1'\)/);
+  assert.match(healthCommand(api, 'https'), /require\('https'\)\.get\(\{host:'127\.0\.0\.1',port:3333,path:'\/',rejectUnauthorized:false\}/);
+  api.healthcheck.test = healthCommand(api, 'port');
+  assert.equal(healthCheckMismatch(api), '');
+  assert.equal(healthCommand(createService('postgres', []), 'port'), 'nc -z 127.0.0.1 5432 || exit 1');
+
+  // The template check follows PORT, so it has no fixed port to fall out of step.
+  const fresh = createService('nestjs', [], 'api-x');
+  assert.match(fresh.healthcheck.test, /process\.env\.PORT\|\|3000/);
+  assert.equal(healthCheckMismatch(fresh), '');
+  // A check that is healthy or simply young raises nothing.
+  assert.deepEqual(findProblems({ services: [fresh] }, { 'api-x': { state: 'running', health: 'starting', healthOutput: '', healthFailing: 0, startedAt: new Date().toISOString() } }), []);
+});
+
+test('the three-tier view sorts services into presentation, application and data columns', async () => {
+  const { TIERS, tierLayout, tierOf, tierSlot } = await import('../shared/tiers.js');
+  const { createService } = await import('../shared/templates.js');
+  const stack = starterStack();
+  const tiers = Object.fromEntries(stack.services.map((s) => [s.id, tierOf(s)]));
+  assert.deepEqual(tiers, {
+    web: 'presentation', 'api-1': 'application', 'api-2': 'application', nanomdm: 'application', 'step-ca': 'application',
+    postgres: 'data', redis: 'data', mqtt: 'data',
+  });
+
+  tierLayout(stack.services);
+  const xOf = (tier) => [...new Set(stack.services.filter((s) => tierOf(s) === tier).map((s) => s.position.x))];
+  // One column each here, in order from left to right, with no two cards in the same place.
+  assert.equal(xOf('presentation').length, 1);
+  assert.ok(Math.max(...xOf('presentation')) < Math.min(...xOf('application')));
+  assert.ok(Math.max(...xOf('application')) < Math.min(...xOf('data')));
+  const spots = stack.services.map((s) => `${s.position.x},${s.position.y}`);
+  assert.equal(new Set(spots).size, spots.length);
+
+  // A tier with more than five services grows a second column instead of a very tall one.
+  const many = Array.from({ length: 7 }, (_, i) => ({ ...createService('nestjs', [], `svc-${i}`), position: { x: 0, y: i } }));
+  tierLayout(many);
+  assert.equal(new Set(many.map((s) => s.position.x)).size, 2);
+  assert.ok(Math.max(...many.map((s) => s.position.y)) <= 3 * 190);
+
+  // A service put in a tier by hand stays there; a new one lands under the last card of its tier.
+  const web = stack.services.find((s) => s.id === 'web');
+  web.tier = 'application';
+  assert.equal(tierOf(web), 'application');
+  web.tier = 'nonsense';
+  assert.equal(tierOf(web), 'presentation');
+  const slot = tierSlot(stack.services, 'data');
+  const data = stack.services.filter((s) => tierOf(s) === 'data');
+  assert.equal(slot.x, data[0].position.x);
+  assert.equal(slot.y, Math.max(...data.map((s) => s.position.y)) + 190);
+  assert.equal(TIERS.length, 3);
+
+  // The view is a canvas setting only: it never reaches the compose file.
+  stack.layout = 'tiers';
+  const yaml = buildCompose(stack).yaml;
+  assert.doesNotMatch(yaml, /tier|layout/);
+});
+
+test('an edited health check counts as a difference from the running container', async () => {
+  const { findDrift } = await import('../shared/drift.js');
+  const expected = { image: 'redis:7-alpine', healthcheck: { test: ['CMD-SHELL', 'nc -z 127.0.0.1 6379 || exit 1'] } };
+  const actual = { image: 'redis:7-alpine', env: {}, cmd: [], restart: 'no', ports: [], mounts: [], healthTest: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3000/health || exit 1'] };
+  assert.deepEqual(findDrift(expected, actual, {}).map((d) => d.field), ['health check']);
+  assert.deepEqual(findDrift(expected, { ...actual, healthTest: ['CMD-SHELL', 'nc -z 127.0.0.1 6379 || exit 1'] }, {}), []);
+  // No check on the canvas means the image's own check applies, which is not a difference.
+  assert.deepEqual(findDrift({ image: 'redis:7-alpine' }, actual, {}), []);
+});

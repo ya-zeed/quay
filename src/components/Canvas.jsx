@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Background, BackgroundVariant, Controls, ReactFlow, useNodesInitialized, useNodesState, useReactFlow } from '@xyflow/react';
+import { Background, BackgroundVariant, Controls, ReactFlow, ViewportPortal, getViewportForBounds, useNodesInitialized, useNodesState, useReactFlow } from '@xyflow/react';
 import { isUp, statusOf } from '../../shared/runtime.js';
+import { TIERS, tierOf } from '../../shared/tiers.js';
 import { useStore } from '../store.js';
 import ServiceNode from './ServiceNode.jsx';
 
@@ -15,6 +16,7 @@ export default function Canvas() {
   const connect = useStore((s) => s.connect);
   const disconnect = useStore((s) => s.disconnect);
   const openMenu = useStore((s) => s.openMenu);
+  const tiersOn = useStore((s) => s.stack.layout === 'tiers');
   const moveServices = useStore((s) => s.moveServices);
   const removeServices = useStore((s) => s.removeServices);
   const notify = useStore((s) => s.notify);
@@ -43,7 +45,19 @@ export default function Canvas() {
   // Fit the view once the cards have been measured, after a load, an import or a tidy-up.
   useEffect(() => {
     if (!initialized || fitVersion === fitted.current) return undefined;
-    const fit = () => flow.fitView({ padding: 0.14, maxZoom: 1, duration: 250 });
+    const fit = () => {
+      const frames = lanesRef.current;
+      const pane = document.querySelector('.react-flow')?.getBoundingClientRect();
+      if (!frames.length || !pane) {
+        flow.fitView({ padding: 0.14, maxZoom: 1, duration: 250 });
+        return;
+      }
+      // With the tier frames on, fit the frames and their titles, not only the cards.
+      const left = Math.min(...frames.map((f) => f.left));
+      const top = Math.min(...frames.map((f) => f.top));
+      const bounds = { x: left, y: top, width: Math.max(...frames.map((f) => f.right)) - left, height: Math.max(...frames.map((f) => f.bottom)) - top };
+      flow.setViewport(getViewportForBounds(bounds, pane.width, pane.height, 0.25, 1, 0.04), { duration: 250 });
+    };
     const frame = requestAnimationFrame(() => {
       fitted.current = fitVersion;
       fit();
@@ -113,6 +127,31 @@ export default function Canvas() {
     return () => window.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // The three tier frames, drawn behind the cards. Each frame wraps the cards of its tier,
+  // so it follows them when they are dragged; all three share the same top and bottom.
+  const lanes = useMemo(() => {
+    if (!tiersOn) return [];
+    const tierById = new Map(services.map((s) => [s.id, tierOf(s)]));
+    const boxes = TIERS.map((tier) => {
+      const members = nodes.filter((n) => tierById.get(n.id) === tier.id);
+      if (!members.length) return null;
+      return {
+        ...tier,
+        count: members.length,
+        left: Math.min(...members.map((n) => n.position.x)) - 26,
+        right: Math.max(...members.map((n) => n.position.x + (n.measured?.width || 270))) + 26,
+        top: Math.min(...members.map((n) => n.position.y)) - 78,
+        bottom: Math.max(...members.map((n) => n.position.y + (n.measured?.height || 150))) + 28,
+      };
+    }).filter(Boolean);
+    const top = Math.min(...boxes.map((b) => b.top));
+    const bottom = Math.max(...boxes.map((b) => b.bottom));
+    return boxes.map((b) => ({ ...b, top, bottom }));
+  }, [tiersOn, nodes, services]);
+
+  const lanesRef = useRef(lanes);
+  lanesRef.current = lanes;
 
   const saveDrag = (dragged) => moveServices(dragged.map((n) => ({ id: n.id, position: { x: Math.round(n.position.x), y: Math.round(n.position.y) } })));
 
@@ -192,6 +231,23 @@ export default function Canvas() {
       snapGrid={[10, 10]}
     >
       <Background variant={BackgroundVariant.Dots} gap={20} size={1.4} color="#2c4064" />
+      {lanes.length ? (
+        <ViewportPortal>
+          {lanes.map((lane) => (
+            <div
+              key={lane.id}
+              className={`tier-lane tier-${lane.id}`}
+              style={{ transform: `translate(${lane.left}px, ${lane.top}px)`, width: lane.right - lane.left, height: lane.bottom - lane.top }}
+            >
+              <div className="tier-head">
+                <strong>{lane.label}</strong>
+                <span>{lane.count} service{lane.count === 1 ? '' : 's'}</span>
+              </div>
+              <p>{lane.hint}</p>
+            </div>
+          ))}
+        </ViewportPortal>
+      ) : null}
       <Controls showInteractive={false} position="bottom-left" />
     </ReactFlow>
   );

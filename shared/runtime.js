@@ -114,6 +114,49 @@ export function certFindings(result) {
 }
 
 /** Findings about the live stack, worst first. `checks` is { probes: {id: [...]}, drift: {id: [...]} }. */
+const NODE_KINDS = new Set(['nestjs', 'node']);
+
+/** The ports a service is known to listen on: its container ports and its PORT variable. */
+function listeningPorts(svc) {
+  const ports = new Set((svc.ports || []).map((p) => String(p.container)).filter(Boolean));
+  const fromEnv = (svc.env || []).find((e) => e.key === 'PORT' && /^\d+$/.test(String(e.value || '').trim()));
+  if (fromEnv) ports.add(String(fromEnv.value).trim());
+  return ports;
+}
+
+/**
+ * Says when a health check calls a port the service does not listen on, the commonest
+ * reason a service that started fine stays on "Starting". Returns a sentence, or ''.
+ */
+export function healthCheckMismatch(svc) {
+  const h = svc.healthcheck;
+  if (!h || h.disable || !h.test) return '';
+  const text = Array.isArray(h.test) ? h.test.join(' ') : String(h.test);
+  const called = [...text.matchAll(/(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]):(\d{2,5})/g)].map((m) => m[1]);
+  const known = listeningPorts(svc);
+  if (!called.length || !known.size) return '';
+  const wrong = called.find((p) => !known.has(p));
+  if (!wrong) return '';
+  return `The health check calls port ${wrong}, but this service's port${known.size === 1 ? ' is' : 's are'} ${[...known].join(', ')}. Change the port in the health check command, under Settings.`;
+}
+
+/** A health check command for a service, written for what its image is likely to contain. */
+export function healthCommand(svc, type) {
+  const fromEnv = (svc.env || []).find((e) => e.key === 'PORT' && /^\d+$/.test(String(e.value || '').trim()));
+  const port = String((svc.ports || []).find((p) => p.container)?.container || fromEnv?.value || 3000).trim();
+  if (NODE_KINDS.has(svc.kind)) {
+    // Node images always have node, and may have neither wget nor curl.
+    if (type === 'port') return `node -e "require('net').connect(${port},'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"`;
+    const lib = type === 'https' ? 'https' : 'http';
+    const tls = type === 'https' ? ',rejectUnauthorized:false' : '';
+    // Any answer below 500 counts: a 404 at the root still proves the server is up.
+    return `node -e "require('${lib}').get({host:'127.0.0.1',port:${port},path:'/'${tls}},r=>process.exit(r.statusCode<500?0:1)).on('error',()=>process.exit(1))"`;
+  }
+  if (type === 'port') return `nc -z 127.0.0.1 ${port} || exit 1`;
+  if (type === 'https') return `wget --no-check-certificate -qO- https://127.0.0.1:${port}/ >/dev/null || exit 1`;
+  return `wget -qO- http://127.0.0.1:${port}/ >/dev/null || exit 1`;
+}
+
 export function findProblems(stack, matched, checks = {}) {
   const out = [];
   const add = (level, service, message) => out.push({ level, service, message });
@@ -125,6 +168,14 @@ export function findProblems(stack, matched, checks = {}) {
     if (status === 'failed') add('error', svc.id, c.oomKilled ? 'Killed for running out of memory.' : `Crashed with exit code ${c.exitCode}${c.error ? `: ${c.error}` : ''}.`);
     if (status === 'restarting') add('error', svc.id, `Keeps restarting (${c.restartCount} restarts). Check the logs for the startup error.`);
     if (status === 'unhealthy') add('error', svc.id, `Health check is failing${c.healthOutput ? `: ${c.healthOutput}` : '.'}`);
+    // A service whose check has already failed is not simply slow: say what the check answered.
+    if (status === 'starting' && c.health === 'starting' && c.healthOutput) {
+      add('warn', svc.id, `Still marked as starting because its health check has not passed yet${c.healthFailing > 1 ? ` (${c.healthFailing} tries)` : ''}: ${c.healthOutput}`);
+    }
+    if (c && (status === 'starting' || status === 'unhealthy')) {
+      const mismatch = healthCheckMismatch(svc);
+      if (mismatch) add('warn', svc.id, mismatch);
+    }
     if (status === 'unresponsive') {
       for (const p of probes.filter((x) => x.ok === false)) add('error', svc.id, `The container is running but ${probeName(p)} does not answer: ${p.detail}.`);
     }

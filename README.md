@@ -70,6 +70,11 @@ Windows). Set `DOCKER_HOST` to point it somewhere else.
 - **Select several**: Ctrl/Cmd+A selects every card, Shift+drag draws a box,
   Ctrl/Cmd+click adds one. Drag any selected card to move them together, press Delete
   to take them off the canvas, or right-click for start, stop, restart and deploy.
+- **Three-tier view** (optional): the Tiers button lines the canvas up as presentation,
+  application and data tiers, each in its own frame. Quay picks a service's tier from
+  its kind; change it in the service's settings or by right-clicking the card. New
+  services land in their tier. Switching the view off only removes the frames. It is
+  a canvas setting and never reaches the compose file.
 - **Search**: Ctrl/Cmd+K finds any service or action. Ctrl/Cmd+D duplicates the
   selected service with its own name, ports and volumes.
 - **Ready-made services**: Add service opens a searchable list, grouped by purpose:
@@ -98,6 +103,11 @@ Windows). Set `DOCKER_HOST` to point it somewhere else.
   (step-ca, Caddy) only raise a warning when renewal has clearly stopped.
 - **Drift**: a card is marked "changed" when its settings differ from the container
   that is actually running, with the differences listed and a button to redeploy.
+- **Stuck on Starting**: a service stays on "Starting" until its health check passes.
+  Quay shows what the check answered, and says so when the check calls a port the
+  service does not listen on. Settings can write a check for you (port answers, HTTP
+  answers, HTTPS answers). The NestJS and Node.js templates check the port named by
+  the `PORT` variable, so they work on HTTP or HTTPS and whatever the routes are.
 - **Activity and history**: what started, stopped or changed health in the last hour,
   and an hour of CPU, memory and network charts per container. Sampling runs on the
   server, so the charts survive a page reload.

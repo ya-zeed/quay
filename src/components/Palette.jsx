@@ -35,7 +35,8 @@ function buildCommands(s, flow) {
   act('Import services…', () => s.openDialog({ type: 'import' }), 'compose containers');
   act('Add from an image on this machine…', () => s.openDialog({ type: 'images' }), 'images local docker', !connected);
   act('Tidy up the canvas', () => s.arrange(), 'layout arrange');
-  act('Fit everything on screen', () => flow.fitView({ padding: 0.14, maxZoom: 1, duration: 250 }), 'zoom');
+  act(s.stack.layout === 'tiers' ? 'Turn off the three-tier view' : 'Arrange as three tiers', () => s.setTiers(s.stack.layout !== 'tiers'), 'tier 3 presentation application data architecture layers');
+  act('Fit everything on screen', () => s.fit(), 'zoom');
   act('Start every stopped service', () => s.actAll('start'), '', !connected);
   act('Stop every running service', () => s.actAll('stop'), '', !connected);
   act('Undo', () => s.undo(), '', !s.canUndo);

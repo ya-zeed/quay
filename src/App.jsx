@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
-import { Bell, BellOff, CircleAlert, Ellipsis, History, LogOut, Search, Trash2, Download, FileDown, LayoutGrid, Play, Plus, Redo2, Rocket, Square, TriangleAlert, Undo2 } from 'lucide-react';
+import { Bell, BellOff, CircleAlert, Columns3, Ellipsis, History, LogOut, Search, Trash2, Download, FileDown, LayoutGrid, Play, Plus, Redo2, Rocket, Square, TriangleAlert, Undo2 } from 'lucide-react';
 import { activityFor, findProblems, isUp, statusOf } from '../shared/runtime.js';
 import { useStore } from './store.js';
 import { clockTime } from './format.js';
@@ -75,6 +75,8 @@ function TopBar() {
   const desktopAlerts = useStore((s) => s.desktopAlerts);
   const toggleDesktopAlerts = useStore((s) => s.toggleDesktopAlerts);
   const setPalette = useStore((s) => s.setPalette);
+  const tiersOn = useStore((s) => s.stack.layout === 'tiers');
+  const setTiers = useStore((s) => s.setTiers);
   const [draft, setDraft] = useState(name);
   useEffect(() => setDraft(name), [name]);
   const commitName = () => {
@@ -101,7 +103,16 @@ function TopBar() {
       <div className="topbar-tools">
         <button type="button" className="btn" onClick={() => openDialog({ type: 'add' })}><Plus size={15} />Add service</button>
         <button type="button" className="btn" onClick={() => openDialog({ type: 'import' })}><FileDown size={15} />Import</button>
-        <button type="button" className="btn btn-quiet" title="Line the services up by what depends on what" onClick={arrange}><LayoutGrid size={15} /><span className="hide-narrow">Tidy up</span></button>
+        <button type="button" className="btn btn-quiet" title={tiersOn ? 'Line the services up again inside their tiers' : 'Line the services up by what depends on what'} onClick={arrange}><LayoutGrid size={15} /><span className="hide-narrow">Tidy up</span></button>
+        <button
+          type="button"
+          className={`btn btn-quiet${tiersOn ? ' is-on' : ''}`}
+          aria-pressed={tiersOn}
+          title={tiersOn ? 'Three-tier view is on. Click to remove the tier frames.' : 'Arrange the canvas as three tiers: presentation, application and data'}
+          onClick={() => setTiers(!tiersOn)}
+        >
+          <Columns3 size={15} /><span className="hide-narrow">Tiers</span>
+        </button>
         <div className="btn-group">
           <button type="button" className="btn btn-icon" disabled={!canUndo} onClick={undo} title="Undo the last change" aria-label="Undo the last change"><Undo2 size={15} /></button>
           <button type="button" className="btn btn-icon" disabled={!canRedo} onClick={redo} title="Redo" aria-label="Redo"><Redo2 size={15} /></button>

@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useReactFlow } from '@xyflow/react';
 import {
-  ArrowLeft, ChevronRight, Copy, CopyPlus, Download, ExternalLink, FileDown, HardDrive, LayoutGrid, Maximize, Play, Plus, Redo2, Rocket,
+  ArrowLeft, Check, ChevronRight, Columns3, Copy, CopyPlus, Download, ExternalLink, FileDown, HardDrive, LayoutGrid, Maximize, Play, Plus, Redo2, Rocket,
   RotateCw, ScrollText, Settings2, SlidersHorizontal, Square, SquareTerminal, Trash2, Undo2, Unlink, PanelRight,
 } from 'lucide-react';
 import { KINDS } from '../../shared/templates.js';
 import { isUp, statusOf } from '../../shared/runtime.js';
+import { TIERS, tierOf } from '../../shared/tiers.js';
 import { useStore } from '../store.js';
 import { copyText } from '../format.js';
 import { modKey, placeAt } from '../place.js';
@@ -46,6 +47,10 @@ function useItems(menu, view, setView) {
       SEP,
       { label: 'Duplicate', icon: CopyPlus, hint: `${modKey()}D`, onSelect: () => s.duplicateService(svc.id) },
       { label: 'Copy name', icon: Copy, onSelect: async () => { if (await copyText(svc.id)) s.notify(`Copied “${svc.id}”.`); } },
+      // With the tier view on, a service can be sent to another tier from here.
+      ...(s.stack.layout === 'tiers'
+        ? [SEP, ...TIERS.filter((t) => t.id !== tierOf(svc)).map((t) => ({ label: `Move to the ${t.label.toLowerCase()} tier`, icon: Columns3, onSelect: () => s.setTier(svc.id, t.id) }))]
+        : []),
       SEP,
       ...(c ? [{ label: 'Remove container', confirm: 'Click again to remove the container', icon: Trash2, danger: true, disabled: !connected || busy, onSelect: () => s.removeContainer(svc.id) }] : []),
       { label: 'Remove from canvas', icon: Trash2, danger: true, onSelect: () => s.removeService(svc.id) },
@@ -82,7 +87,8 @@ function useItems(menu, view, setView) {
     { label: 'Import…', icon: FileDown, onSelect: () => s.openDialog({ type: 'import' }) },
     SEP,
     { label: 'Tidy up', icon: LayoutGrid, onSelect: () => s.arrange() },
-    { label: 'Fit everything on screen', icon: Maximize, onSelect: () => flow.fitView({ padding: 0.14, maxZoom: 1, duration: 250 }) },
+    { label: 'Three-tier view', icon: s.stack.layout === 'tiers' ? Check : Columns3, onSelect: () => s.setTiers(s.stack.layout !== 'tiers') },
+    { label: 'Fit everything on screen', icon: Maximize, onSelect: () => s.fit() },
     SEP,
     { label: 'Undo', icon: Undo2, hint: `${modKey()}Z`, disabled: !s.canUndo, onSelect: () => s.undo() },
     { label: 'Redo', icon: Redo2, disabled: !s.canRedo, onSelect: () => s.redo() },

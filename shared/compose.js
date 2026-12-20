@@ -5,6 +5,7 @@
 // service's own. References are resolved when the file is generated.
 import YAML from 'yaml';
 import { blankService, detectKind, uniqueId } from './templates.js';
+import { healthCheckMismatch } from './runtime.js';
 
 export const SECRET_KEY_RE = /(PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_KEY|CREDENTIAL|DSN)/i;
 const URL_WITH_PASSWORD_RE = /:\/\/[^/\s:@]+:[^/\s@]+@/;
@@ -459,6 +460,8 @@ export function lintStack(stack, options = {}) {
     }
 
     if (!svc.healthcheck && !(svc.probes || []).length) add('warn', svc.id, 'No health check, so Docker cannot tell a hung container from a working one.');
+    const mismatch = healthCheckMismatch(svc);
+    if (mismatch) add('warn', svc.id, mismatch);
 
     if (svc.kind === 'proxy' || svc.kind === 'nginx' || (svc.routes || []).length) {
       const routes = svc.routes || [];

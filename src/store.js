@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { autoLayout } from '../shared/compose.js';
 import { STATUS_TONE, matchContainers, statusOf, isUp } from '../shared/runtime.js';
 import { avoidPortClashes, createService, duplicateService as copyOf, serviceFromImage, uniqueId } from '../shared/templates.js';
+import { tierLayout, tierOf, tierSlot } from '../shared/tiers.js';
 import { api, setUnauthorizedHandler } from './api.js';
 
 let saveTimer = null;
@@ -264,6 +265,7 @@ export const useStore = create((set, get) => {
     setTab: (tab) => set({ tab }),
     openDialog: (dialog) => set({ dialog }),
     closeDialog: () => set({ dialog: null }),
+    fit: () => set((s) => ({ fitVersion: s.fitVersion + 1 })),
     openMenu: (menu) => set({ menu }),
     closeMenu: () => set({ menu: null }),
     setPalette: (open) => set({ paletteOpen: Boolean(open), menu: null }),
@@ -291,18 +293,20 @@ export const useStore = create((set, get) => {
     },
 
     addService(kind, position) {
-      const { services } = get().stack;
+      const { services, layout } = get().stack;
       // A second database or web tool must not ask for a host port the first one already has.
       const svc = avoidPortClashes(createService(kind, services.map((s) => s.id)), services);
-      svc.position = position;
+      // In the tier view a new card joins its own tier instead of landing where the pointer was.
+      svc.position = layout === 'tiers' ? tierSlot(services, tierOf(svc)) : position;
       mutate((stack) => { stack.services.push(svc); }, { selectedId: svc.id, tab: 'settings' });
       return svc.id;
     },
 
     // A new service for an image that is already on this machine.
     addFromImage(image, position) {
-      const svc = serviceFromImage(image, get().stack.services);
-      svc.position = position;
+      const { services, layout } = get().stack;
+      const svc = serviceFromImage(image, services);
+      svc.position = layout === 'tiers' ? tierSlot(services, tierOf(svc)) : position;
       mutate((stack) => { stack.services.push(svc); }, { selectedId: svc.id, tab: 'settings' });
       return svc.id;
     },
@@ -312,6 +316,7 @@ export const useStore = create((set, get) => {
       const original = services.find((s) => s.id === id);
       if (!original) return null;
       const copy = copyOf(original, services);
+      if (get().stack.layout === 'tiers') copy.position = tierSlot(services, tierOf(copy));
       mutate((stack) => { stack.services.push(copy); }, { selectedId: copy.id, tab: 'settings' });
       notify(`Copied ${id} as ${copy.id}, with its own ports and volumes.`);
       return copy.id;
@@ -393,7 +398,41 @@ export const useStore = create((set, get) => {
       if (svc) svc.dependsOn = svc.dependsOn.filter((d) => d.service !== dependency);
     }),
 
-    arrange: () => mutate((stack) => { autoLayout(stack.services); }, { layoutVersion: get().layoutVersion + 1, fitVersion: get().fitVersion + 1 }),
+    arrange: () => mutate((stack) => {
+      if (stack.layout === 'tiers') tierLayout(stack.services);
+      else autoLayout(stack.services);
+    }, { layoutVersion: get().layoutVersion + 1, fitVersion: get().fitVersion + 1 }),
+
+    // Switches the three-tier view on or off. Switching it on lines the cards up by tier;
+    // switching it off leaves them where they are and only removes the frames.
+    setTiers(on) {
+      if (on) {
+        mutate((stack) => {
+          stack.layout = 'tiers';
+          tierLayout(stack.services);
+        }, { layoutVersion: get().layoutVersion + 1, fitVersion: get().fitVersion + 1 });
+        notify('Arranged as presentation, application and data tiers. To move a service to another tier, right-click it.');
+      } else {
+        mutate((stack) => { stack.layout = 'free'; });
+        notify('Tier frames are off. The cards stay where they are.');
+      }
+    },
+
+    // Puts a service in a tier by hand; an empty value goes back to the tier its kind suggests.
+    setTier(id, tier) {
+      const tiersOn = get().stack.layout === 'tiers';
+      mutate((stack) => {
+        const svc = stack.services.find((s) => s.id === id);
+        if (!svc) return;
+        if (tier) svc.tier = tier;
+        else delete svc.tier;
+        if (tiersOn) {
+          // Park it under its new tier, then tidy that view.
+          svc.position = { x: svc.position.x, y: 1e6 };
+          tierLayout(stack.services);
+        }
+      }, tiersOn ? { layoutVersion: get().layoutVersion + 1 } : {});
+    },
 
     replaceStack(stack) {
       remember();

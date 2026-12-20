@@ -83,7 +83,9 @@ const TEMPLATES = {
     source: { type: 'build', image: `registry.example.com/${id}:1.0.0`, context: `./${id}`, dockerfile: 'Dockerfile', target: '' },
     env: [env('NODE_ENV', 'production'), env('PORT', '3000')],
     ports: [port(3000, 3000)],
-    healthcheck: hc('wget -qO- http://127.0.0.1:3000/health || exit 1', '15s', '5s', 5, '20s'),
+    // Checks that the port answers, on HTTP or HTTPS and whatever the routes are. It follows
+    // the PORT variable, so changing the port does not leave the check behind.
+    healthcheck: hc(`node -e "require('net').connect(process.env.PORT||3000,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"`, '15s', '5s', 5, '20s'),
   }),
   angular: (id) => ({
     source: { type: 'build', image: `registry.example.com/${id}:1.0.0`, context: `./${id}`, dockerfile: 'Dockerfile', target: '' },
@@ -170,6 +172,7 @@ const TEMPLATES = {
     source: { type: 'build', image: `registry.example.com/${id}:1.0.0`, context: `./${id}`, dockerfile: 'Dockerfile', target: '' },
     env: [env('NODE_ENV', 'production'), env('PORT', '3000')],
     ports: [port(3000, 3000)],
+    healthcheck: hc(`node -e "require('net').connect(process.env.PORT||3000,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"`, '15s', '5s', 5, '20s'),
     probes: [probe('tcp', 3000)],
   }),
   php: (id) => ({

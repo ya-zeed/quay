@@ -110,6 +110,14 @@ export function findDrift(expected, actual, svc) {
     out.push({ field: 'restart', detail: `Restart policy is "${actual.restart || 'no'}" in the container, "${expected.restart || 'no'}" on the canvas.` });
   }
 
+  // Only when the canvas sets a check: without one, the image's own check applies.
+  const check = expected.healthcheck;
+  if ('healthTest' in actual && check && !check.disable && Array.isArray(check.test) && !check.test.some(unresolved)) {
+    if (JSON.stringify(check.test.map(literal)) !== JSON.stringify(actual.healthTest || [])) {
+      out.push({ field: 'health check', detail: 'The health check command differs from the container.' });
+    }
+  }
+
   const mounts = new Set(actual.mounts || []);
   const missingMounts = (expected.volumes || []).map(volumeTarget).filter((t) => t && !mounts.has(t));
   if (missingMounts.length) out.push({ field: 'storage', detail: `Storage at ${missingMounts.slice(0, 3).join(', ')} is not mounted in the container.` });
