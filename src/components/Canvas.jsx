@@ -12,9 +12,12 @@ export default function Canvas() {
   const layoutVersion = useStore((s) => s.layoutVersion);
   const select = useStore((s) => s.select);
   const selectedId = useStore((s) => s.selectedId);
-  const moveService = useStore((s) => s.moveService);
   const connect = useStore((s) => s.connect);
   const disconnect = useStore((s) => s.disconnect);
+  const openMenu = useStore((s) => s.openMenu);
+  const moveServices = useStore((s) => s.moveServices);
+  const removeServices = useStore((s) => s.removeServices);
+  const notify = useStore((s) => s.notify);
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
   const [selectedEdge, setSelectedEdge] = useState(null);
   const lastLayout = useRef(-1);
@@ -78,6 +81,41 @@ export default function Canvas() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId]);
 
+  // Select all, delete the selection, and Escape to let go of it.
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
+  useEffect(() => {
+    const onKey = (e) => {
+      const el = e.target instanceof HTMLElement ? e.target : null;
+      // Typing fields, the side panel (logs, terminal) and dialogs keep these keys for themselves.
+      if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.closest('.inspector, dialog, .palette, .ctx'))) return;
+      const state = useStore.getState();
+      if (document.querySelector('dialog[open]') || state.paletteOpen || state.menu) return;
+      const mod = e.metaKey || e.ctrlKey;
+      const picked = nodesRef.current.filter((n) => n.selected).map((n) => n.id);
+      if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a') {
+        if (!nodesRef.current.length) return;
+        e.preventDefault();
+        setNodes((ns) => ns.map((n) => (n.selected ? n : { ...n, selected: true })));
+        const count = nodesRef.current.length;
+        notify(`${count} service${count === 1 ? '' : 's'} selected. Drag one to move them together, or right-click for actions.`);
+      } else if (!mod && (e.key === 'Delete' || e.key === 'Backspace')) {
+        if (!picked.length) return;
+        // With the side panel open, only a key pressed on the canvas itself counts.
+        if (picked.length === 1 && state.selectedId && !el?.closest('.react-flow')) return;
+        e.preventDefault();
+        removeServices(picked);
+      } else if (e.key === 'Escape' && picked.length > 1) {
+        setNodes((ns) => ns.map((n) => (n.selected ? { ...n, selected: false } : n)));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const saveDrag = (dragged) => moveServices(dragged.map((n) => ({ id: n.id, position: { x: Math.round(n.position.x), y: Math.round(n.position.y) } })));
+
   const edges = useMemo(() => {
     const out = [];
     for (const svc of services) {
@@ -124,8 +162,29 @@ export default function Canvas() {
       onEdgesChange={onEdgesChange}
       onNodeClick={(_e, node) => select(node.id)}
       onPaneClick={() => select(null)}
-      onNodeDragStop={(_e, node) => moveService(node.id, { x: Math.round(node.position.x), y: Math.round(node.position.y) })}
+      onNodeDragStop={(_e, node, dragged) => saveDrag(dragged?.length ? dragged : [node])}
+      onSelectionDragStop={(_e, dragged) => saveDrag(dragged)}
       onConnect={(c) => connect(c.source, c.target)}
+      onNodeContextMenu={(e, node) => {
+        e.preventDefault();
+        const picked = nodes.filter((n) => n.selected).map((n) => n.id);
+        // Right-clicking one of several selected cards acts on all of them.
+        if (picked.length > 1 && picked.includes(node.id)) openMenu({ kind: 'nodes', ids: picked, x: e.clientX, y: e.clientY });
+        else openMenu({ kind: 'node', id: node.id, x: e.clientX, y: e.clientY });
+      }}
+      onSelectionContextMenu={(e, picked) => {
+        e.preventDefault();
+        if (picked.length) openMenu({ kind: 'nodes', ids: picked.map((n) => n.id), x: e.clientX, y: e.clientY });
+      }}
+      onEdgeContextMenu={(e, edge) => {
+        e.preventDefault();
+        setSelectedEdge(edge.id);
+        openMenu({ kind: 'edge', id: edge.id, x: e.clientX, y: e.clientY });
+      }}
+      onPaneContextMenu={(e) => {
+        e.preventDefault();
+        openMenu({ kind: 'pane', x: e.clientX, y: e.clientY });
+      }}
       deleteKeyCode={['Backspace', 'Delete']}
       minZoom={0.25}
       maxZoom={1.5}

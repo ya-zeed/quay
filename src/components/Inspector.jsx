@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import YAML from 'yaml';
-import { ClipboardPaste, Eye, EyeOff, Link2, Lock, LockOpen, Maximize2, Minimize2, Play, Plus, Rocket, RotateCw, Square, Trash2, X } from 'lucide-react';
+import { ClipboardPaste, Eye, EyeOff, HardDrive, Link2, Lock, LockOpen, Maximize2, Minimize2, Play, Plus, Rocket, RotateCw, Square, Trash2, X } from 'lucide-react';
 import { KINDS } from '../../shared/templates.js';
 import { looksSecret } from '../../shared/compose.js';
 import { STATUS_TEXT, STATUS_TONE, activityFor, certLevel, certTimeLeft, findPortConflicts, findProblems, isUp, probeName, statusOf } from '../../shared/runtime.js';
@@ -9,6 +9,7 @@ import { bytes, clockTime, percent, since } from '../format.js';
 import KindIcon from './KindIcon.jsx';
 import LogsPanel from './LogsPanel.jsx';
 import MetricsCharts from './MetricsCharts.jsx';
+import ErrorBoundary from './ErrorBoundary.jsx';
 
 // The terminal emulator is large, so it loads only when the tab is opened.
 const TerminalPanel = lazy(() => import('./TerminalPanel.jsx'));
@@ -377,13 +378,14 @@ function Routes({ svc }) {
   const update = (fn) => updateService(svc.id, fn);
   const others = stack.services.filter((s) => s.id !== svc.id);
   const defaultPort = (id) => String(stack.services.find((s) => s.id === id)?.ports[0]?.container || '');
+  const nginx = svc.kind === 'nginx';
 
   return (
     <section>
       <h3>Routes</h3>
       {(svc.routes || []).map((r, i) => (
         <div className="route-row" key={i}>
-          <Commit mono value={r.host} placeholder="app.example.com" aria-label="Domain" onCommit={(v) => update((s) => { s.routes[i].host = v.trim().toLowerCase(); })} />
+          <Commit mono value={r.host} placeholder={nginx ? 'any domain' : 'app.example.com'} aria-label="Domain" onCommit={(v) => update((s) => { s.routes[i].host = v.trim().toLowerCase(); })} />
           <Commit mono value={r.path} placeholder="/ (everything)" aria-label="Path prefix" onCommit={(v) => update((s) => { s.routes[i].path = v.trim(); })} />
           <select
             className="input"
@@ -404,11 +406,20 @@ function Routes({ svc }) {
         </div>
       ))}
       <button type="button" className="btn" onClick={() => update((s) => { s.routes = [...(s.routes || []), { host: '', path: '', service: '', port: '' }]; })}><Plus size={14} />Add route</button>
-      <p className="field-hint">
-        Each route sends a domain (and optionally a path such as <span className="mono">/api</span>) to a service. The proxy gets HTTPS certificates on its own once the domain's
-        DNS points at the server and ports 80 and 443 are open. In the production export, services behind the proxy stop publishing their own port. Quay writes the
-        <span className="mono"> Caddyfile</span> for you.
-      </p>
+      {nginx ? (
+        <p className="field-hint">
+          Each route sends a path such as <span className="mono">/api</span> to a service; leave the path empty to send everything. The domain is optional. Addresses with no
+          route are served from the files in <span className="mono">/usr/share/nginx/html</span>, so mount your built site there under Storage. WebSockets pass through. Quay
+          writes <span className="mono">nginx.conf</span> for you; it listens on plain HTTP, so for HTTPS put the HTTPS proxy in front. To use your own configuration instead,
+          replace the generated file under Storage with your own.
+        </p>
+      ) : (
+        <p className="field-hint">
+          Each route sends a domain (and optionally a path such as <span className="mono">/api</span>) to a service. The proxy gets HTTPS certificates on its own once the domain's
+          DNS points at the server and ports 80 and 443 are open. In the production export, services behind the proxy stop publishing their own port. Quay writes the
+          <span className="mono"> Caddyfile</span> for you.
+        </p>
+      )}
     </section>
   );
 }
@@ -418,6 +429,8 @@ function Settings({ svc }) {
   const renameService = useStore((s) => s.renameService);
   const removeService = useStore((s) => s.removeService);
   const notify = useStore((s) => s.notify);
+  const openDialog = useStore((s) => s.openDialog);
+  const connected = useStore((s) => s.runtime.docker.connected);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [extraText, setExtraText] = useState('');
   const [extraError, setExtraError] = useState('');
@@ -477,9 +490,14 @@ function Settings({ svc }) {
             </Field>
           </div>
         ) : (
-          <Field label="Image" wide>
-            <Commit mono value={src.image} placeholder="postgres:16-alpine" onCommit={(v) => update((s) => { s.source.image = v.trim(); })} />
-          </Field>
+          <div className="image-pick">
+            <Field label="Image" wide>
+              <Commit mono value={src.image} placeholder="postgres:16-alpine" onCommit={(v) => update((s) => { s.source.image = v.trim(); })} />
+            </Field>
+            <button type="button" className="btn" disabled={!connected} title={connected ? 'Pick one of the images already on this machine' : 'Start Docker to list its images'} onClick={() => openDialog({ type: 'images', pickFor: svc.id })}>
+              <HardDrive size={14} />Choose…
+            </button>
+          </div>
         )}
       </section>
 
@@ -594,7 +612,7 @@ function Settings({ svc }) {
         </p>
       </section>
 
-      {svc.kind === 'proxy' ? <Routes svc={svc} /> : null}
+      {svc.kind === 'proxy' || svc.kind === 'nginx' ? <Routes svc={svc} /> : null}
 
       <section>
         <h3>Limits</h3>
@@ -660,15 +678,17 @@ export default function Inspector() {
           </button>
         ))}
       </nav>
-      {tab === 'overview' ? <Overview svc={svc} /> : null}
-      {tab === 'variables' ? <Variables svc={svc} /> : null}
-      {tab === 'settings' ? <Settings svc={svc} /> : null}
-      {tab === 'logs' ? <LogsPanel key={container?.id || 'none'} serviceId={svc.id} container={container} /> : null}
-      {tab === 'terminal' ? (
-        <Suspense fallback={<div className="pane"><p className="empty">Loading the terminal…</p></div>}>
-          <TerminalPanel key={container?.id || 'none'} serviceId={svc.id} container={container} />
-        </Suspense>
-      ) : null}
+      <ErrorBoundary area="This panel" compact resetKey={`${svc.id}:${tab}`}>
+        {tab === 'overview' ? <Overview svc={svc} /> : null}
+        {tab === 'variables' ? <Variables svc={svc} /> : null}
+        {tab === 'settings' ? <Settings svc={svc} /> : null}
+        {tab === 'logs' ? <LogsPanel key={container?.id || 'none'} serviceId={svc.id} container={container} /> : null}
+        {tab === 'terminal' ? (
+          <Suspense fallback={<div className="pane"><p className="empty">Loading the terminal…</p></div>}>
+            <TerminalPanel key={container?.id || 'none'} serviceId={svc.id} container={container} />
+          </Suspense>
+        ) : null}
+      </ErrorBoundary>
     </aside>
   );
 }

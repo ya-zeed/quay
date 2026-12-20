@@ -25,6 +25,7 @@ import {
   onDockerChange,
   probeTarget,
   removeContainer,
+  listImages,
 } from './docker.js';
 import { metricsFor, startMetrics } from './metrics.js';
 import { runProbe } from './probes.js';
@@ -265,6 +266,10 @@ app.get('/api/import/docker', wrap(async (_req, res) => {
 }));
 
 // ---- running docker compose -----------------------------------------------------------------
+
+app.get('/api/images', wrap(async (_req, res) => {
+  res.json(await listImages());
+}));
 
 function runCommand(command, args, options = {}) {
   return new Promise((resolve) => {

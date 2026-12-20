@@ -277,3 +277,85 @@ test('probes change status and certificates raise findings before they expire', 
   assert.match(problems[0].message, /HTTP :9000\/version does not answer: connection refused/);
   assert.ok(problems.some((p) => /Redeploy to apply/.test(p.message)));
 });
+
+test('nginx routes produce a config that proxies paths and serves files for the rest', async () => {
+  const { createService, detectKind } = await import('../shared/templates.js');
+  const { buildNginxConf } = await import('../shared/compose.js');
+  assert.equal(detectKind('nginx:1.27-alpine'), 'nginx');
+  assert.equal(detectKind('jwilder/nginx-proxy'), 'proxy');
+
+  const stack = starterStack();
+  const nginx = createService('nginx', stack.services.map((s) => s.id));
+  const empty = buildNginxConf(nginx);
+  assert.match(empty, /location = \/nginx-health/);
+  assert.match(empty, /try_files \$uri \$uri\/ \/index\.html;/);
+  assert.doesNotMatch(empty, /proxy_pass/);
+
+  nginx.routes = [
+    { host: '', path: '/api', service: 'api-1', port: '3000' },
+    { host: 'mdm.example.com', path: '', service: 'nanomdm', port: '9000' },
+    { host: '', path: '', service: '', port: '' }, // a half-filled row is left out
+  ];
+  stack.services.push(nginx);
+  const conf = buildNginxConf(nginx);
+  assert.match(conf, /resolver 127\.0\.0\.11 valid=10s ipv6=off;/);
+  assert.match(conf, /server_name _;[\s\S]*location \/api \{\n {8}set \$quay_upstream_1 http:\/\/api-1:3000;\n {8}proxy_pass \$quay_upstream_1;/);
+  assert.match(conf, /proxy_set_header Upgrade \$http_upgrade;/);
+  // The default server has no route for "/", so it still serves the built site.
+  assert.match(conf.split('server_name mdm.example.com')[0], /root \/usr\/share\/nginx\/html;/);
+  assert.match(conf, /server_name mdm\.example\.com;[\s\S]*location \/ \{\n {8}set \$quay_upstream_2 http:\/\/nanomdm:9000;/);
+
+  const prod = buildCompose(stack);
+  const doc = YAML.parse(prod.yaml);
+  assert.ok(doc.services.nginx.volumes.includes('./nginx.conf:/etc/nginx/conf.d/default.conf:ro'));
+  assert.deepEqual(prod.extraFiles.map((f) => f.name), ['nginx.conf']);
+  // nginx starts once the services it forwards to have started; it does not wait for their health.
+  assert.equal(doc.services.nginx.depends_on['api-1'].condition, 'service_started');
+  assert.equal(doc.services['api-1'].ports, undefined, 'a routed service stops publishing its own port in production');
+  assert.equal(doc.services.nginx.labels, undefined, 'the production file carries no Quay label');
+  assert.ok(!prod.issues.some((i) => i.service === 'nginx' && i.level === 'error'));
+  assert.ok(prod.issues.some((i) => i.service === 'nginx' && /plain HTTP/.test(i.message)));
+
+  // Quay's own deploy marks the service with the file's fingerprint, so a changed route recreates it.
+  const local = (st) => YAML.parse(buildCompose(st, { mode: 'local', externalizeSecrets: false, generatedDir: '/tmp/d' }).yaml).services.nginx;
+  const before = local(stack);
+  assert.ok(before.volumes.includes('/tmp/d/nginx.conf:/etc/nginx/conf.d/default.conf:ro'));
+  assert.match(before.labels['quay.config'], /^[0-9a-f]{8}$/);
+  nginx.routes[0].port = '3001';
+  assert.notEqual(local(stack).labels['quay.config'], before.labels['quay.config']);
+
+  // A second nginx gets its own file instead of silently sharing the first one's.
+  const second = createService('nginx', stack.services.map((s) => s.id));
+  stack.services.push(second);
+  const two = buildCompose(stack);
+  assert.deepEqual(two.extraFiles.map((f) => f.name), ['nginx.conf', 'nginx-2-nginx.conf']);
+  assert.ok(YAML.parse(two.yaml).services['nginx-2'].volumes.includes('./nginx-2-nginx.conf:/etc/nginx/conf.d/default.conf:ro'));
+});
+
+test('a service made from a local image, and a duplicate, do not collide with what is on the canvas', async () => {
+  const { serviceFromImage, duplicateService } = await import('../shared/templates.js');
+  const stack = starterStack();
+
+  // A known image starts from its template, keeps the local tag and moves off a taken host port.
+  const pg = serviceFromImage({ ref: 'postgres:15-alpine', exposedPorts: [{ port: 5432, protocol: 'tcp' }], volumes: ['/var/lib/postgresql/data'] }, stack.services);
+  assert.equal(pg.id, 'postgres-2');
+  assert.equal(pg.kind, 'postgres');
+  assert.equal(pg.source.image, 'postgres:15-alpine');
+  assert.equal(pg.ports[0].host, '5433');
+  assert.ok(pg.healthcheck);
+
+  // Anything else starts from what the image declares; low ports move above 8000.
+  const app = serviceFromImage({ ref: 'registry.local/team/billing:2.1', exposedPorts: [{ port: 80, protocol: 'tcp' }, { port: 3000, protocol: 'tcp' }], volumes: ['/data/uploads'] }, stack.services);
+  assert.equal(app.id, 'billing');
+  assert.deepEqual(app.ports.map((p) => `${p.host}:${p.container}:${p.access}`), ['8081:80:dev', '3002:3000:dev']);
+  assert.deepEqual(app.volumes.map((v) => `${v.source}:${v.target}`), ['billing-uploads:/data/uploads']);
+
+  const original = stack.services.find((s) => s.id === 'postgres');
+  original.boundContainer = 'some-container';
+  const copy = duplicateService(original, stack.services);
+  assert.equal(copy.id, 'postgres-copy');
+  assert.equal(copy.boundContainer, undefined);
+  assert.equal(copy.ports[0].host, '5433');
+  assert.equal(copy.volumes[0].source, 'postgres-data-copy');
+  assert.equal(original.volumes[0].source, 'postgres-data', 'the original is untouched');
+});

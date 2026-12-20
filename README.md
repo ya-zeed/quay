@@ -65,6 +65,17 @@ Windows). Set `DOCKER_HOST` to point it somewhere else.
 - **Canvas**: each service is a card showing state, published ports, CPU and memory.
   Drag from a card's right edge to the service it depends on. Select a line and press
   Delete to remove it. Undo and redo with Ctrl/Cmd+Z and Shift+Ctrl/Cmd+Z.
+- **Right-click**: a card (logs, terminal, start, stop, redeploy, duplicate, remove),
+  a link, or empty canvas (add a service where you clicked, import, tidy up).
+- **Select several**: Ctrl/Cmd+A selects every card, Shift+drag draws a box,
+  Ctrl/Cmd+click adds one. Drag any selected card to move them together, press Delete
+  to take them off the canvas, or right-click for start, stop, restart and deploy.
+- **Search**: Ctrl/Cmd+K finds any service or action. Ctrl/Cmd+D duplicates the
+  selected service with its own name, ports and volumes.
+- **Images on this machine**: Add service → From an image on this machine lists every
+  image Docker already has, with size, age and what uses it. Adding one fills in the
+  ports and volumes the image declares. The same list sets the image of an existing
+  service from its settings.
 - **Import**: read the containers already running on this machine, or paste an
   existing compose file. Settings Quay has no field for (networks, labels, ...) are
   kept and written back on export.
@@ -92,6 +103,11 @@ Windows). Set `DOCKER_HOST` to point it somewhere else.
 - **HTTPS proxy**: add the proxy service, give it routes (domain and optional path to
   a service), and Quay writes the Caddyfile. Caddy obtains certificates on its own.
   In the production export, services behind the proxy stop publishing their own port.
+- **nginx**: add the nginx service and give it routes (a path such as `/api`, and
+  optionally a domain, to a service). Quay writes `nginx.conf`: WebSockets pass
+  through, addresses with no route are served from `/usr/share/nginx/html`, and
+  nginx keeps running and finds a service again after that service is recreated. It
+  listens on plain HTTP; put the HTTPS proxy in front for certificates.
 - **Export compose**: a production file (secrets moved to `.env`, local-only ports
   left out, registry images instead of builds, log rotation) or a local file. Docker
   Compose itself checks the result, and a list of checks shows what to fix first.

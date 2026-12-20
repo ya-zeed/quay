@@ -9,6 +9,7 @@ export const KINDS = {
   'step-ca': { label: 'step-ca', color: '#F2C230', match: /step-ca|smallstep/i },
   nanomdm: { label: 'NanoMDM', color: '#9FB3CC', match: /nanomdm|micromdm/i },
   proxy: { label: 'HTTPS proxy', color: '#2FC1A6', match: /(^|[\/\s])(caddy|traefik|haproxy|nginx-proxy-manager|nginx-proxy)(:|\s|$)/i },
+  nginx: { label: 'nginx', color: '#3BC46A', match: /(^|[\/\s])nginx(-unprivileged)?(:|\s|$)/i },
   custom: { label: 'Service', color: '#5CC8E8', match: null },
 };
 
@@ -127,6 +128,18 @@ const TEMPLATES = {
     healthcheck: hc('wget -qO- http://127.0.0.1:2019/config/ >/dev/null || exit 1', '30s', '5s', 3),
     routes: [],
   }),
+  nginx: () => ({
+    source: { type: 'image', image: 'nginx:1.27-alpine', context: '', dockerfile: '', target: '' },
+    ports: [port(8081, 80)],
+    volumes: [
+      // Quay writes this file from the routes below. With no routes nginx serves the files
+      // in /usr/share/nginx/html.
+      { ...vol('./nginx.conf', '/etc/nginx/conf.d/default.conf', 'bind', true), generated: 'nginx.conf' },
+    ],
+    healthcheck: hc('wget -qO- http://127.0.0.1/nginx-health >/dev/null || exit 1', '30s', '5s', 3),
+    probes: [probe('http', 80, '/nginx-health')],
+    routes: [],
+  }),
   custom: () => ({}),
 };
 
@@ -139,9 +152,62 @@ export function uniqueId(base, taken) {
 }
 
 export function createService(kind, takenIds = [], preferredId) {
-  const defaults = { nestjs: 'api', angular: 'web', postgres: 'postgres', redis: 'redis', mqtt: 'mqtt', 'step-ca': 'step-ca', nanomdm: 'nanomdm', proxy: 'proxy', custom: 'service' };
+  const defaults = { nestjs: 'api', angular: 'web', postgres: 'postgres', redis: 'redis', mqtt: 'mqtt', 'step-ca': 'step-ca', nanomdm: 'nanomdm', proxy: 'proxy', nginx: 'nginx', custom: 'service' };
   const id = uniqueId(preferredId || defaults[kind] || 'service', takenIds);
   return { ...blankService(id, kind), ...(TEMPLATES[kind] || TEMPLATES.custom)(id) };
+}
+
+const hostPortsOf = (services) => services.flatMap((s) => s.ports.filter((p) => p.host !== '' && p.host != null).map((p) => String(p.host)));
+
+function freeHostPort(wanted, taken) {
+  let n = Number(wanted);
+  if (!Number.isInteger(n) || n < 1) return '';
+  while (taken.includes(String(n)) && n < 65535) n += 1;
+  taken.push(String(n));
+  return String(n);
+}
+
+/**
+ * A service for an image that is already on the machine. `image` is
+ * { ref, exposedPorts: [{ port, protocol }], volumes: [path] } as the server lists it.
+ * Known images (PostgreSQL, Redis, nginx and so on) start from their template; anything
+ * else starts from what the image itself declares.
+ */
+export function serviceFromImage(image, services = []) {
+  const ref = image.ref;
+  const takenIds = services.map((s) => s.id);
+  const takenPorts = hostPortsOf(services);
+  const repo = ref.split('@')[0].split('/').pop().split(':')[0];
+  const kind = detectKind(ref, '');
+  const templated = !['custom', 'nestjs', 'angular'].includes(kind);
+
+  if (templated) {
+    const svc = createService(kind, takenIds);
+    svc.source = { type: 'image', image: ref, context: '', dockerfile: '', target: '' };
+    for (const p of svc.ports) if (p.host !== '' && p.host != null) p.host = freeHostPort(p.host, takenPorts);
+    return svc;
+  }
+
+  const svc = blankService(uniqueId(repo, takenIds), kind);
+  svc.source.image = ref;
+  // Ports below 1024 are often taken on a workstation (and need extra rights), so 80 becomes 8080.
+  svc.ports = (image.exposedPorts || []).map((e) => port(freeHostPort(e.port < 1024 ? e.port + 8000 : e.port, takenPorts), String(e.port), 'dev', e.protocol || 'tcp'));
+  svc.volumes = (image.volumes || []).map((target) => vol(`${svc.id}-${target.split('/').filter(Boolean).pop() || 'data'}`, target));
+  return svc;
+}
+
+/** A copy of a service that can sit next to the original: new name, free host ports. */
+export function duplicateService(original, services) {
+  const copy = structuredClone(original);
+  copy.id = uniqueId(`${original.id}-copy`, services.map((s) => s.id));
+  copy.containerName = '';
+  delete copy.boundContainer;
+  const takenPorts = hostPortsOf(services);
+  for (const p of copy.ports) if (p.host !== '' && p.host != null) p.host = freeHostPort(p.host, takenPorts);
+  // Named volumes hold data; the copy gets its own instead of sharing the original's.
+  for (const v of copy.volumes) if (!v.raw && v.type === 'volume' && v.source) v.source = `${v.source}-copy`;
+  copy.position = { x: original.position.x + 40, y: original.position.y + 40 };
+  return copy;
 }
 
 const dep = (service) => ({ service, condition: 'auto' });

@@ -172,7 +172,7 @@ export default function ExportDialog() {
             <button type="button" className="btn btn-primary" onClick={downloadBundle} title="A zip with docker-compose.yml, .env.example, DEPLOY.md and any generated files. The .env with real secrets is left out."><Package size={14} />Download handoff bundle</button>
           </div>
           {current.key === 'env' ? <p className="file-note">Contains the real secret values from this canvas. Send it to production through a private channel, never in the repository.</p> : null}
-          {current.generated ? <p className="file-note">Written by Quay from the proxy's routes. Keep it next to docker-compose.yml; it is included in the handoff bundle.</p> : null}
+          {current.generated ? <p className="file-note">Written by Quay from the service's routes. Keep it next to docker-compose.yml; it is included in the handoff bundle.</p> : null}
           {current.key === 'notes' ? <p className="file-note">Step-by-step notes for whoever deploys this: what to prepare, how to start it, how to check it. Included in the handoff bundle.</p> : null}
           {current.key === 'example' ? <p className="file-note">Lists every secret the stack needs, with the values left blank. Safe to commit.</p> : null}
           <pre className="code" tabIndex={0}><code dangerouslySetInnerHTML={{ __html: html }} /></pre>

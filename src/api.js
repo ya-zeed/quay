@@ -51,6 +51,7 @@ export const api = {
   action: (containerId, action) => request(`/api/containers/${containerId}/${action}`, { method: 'POST' }),
   removeContainer: (containerId) => request(`/api/containers/${containerId}`, { method: 'DELETE' }),
   importDocker: () => request('/api/import/docker'),
+  images: () => request('/api/images'),
   validate: (yaml, env) => request('/api/validate', { method: 'POST', body: JSON.stringify({ yaml, env }) }),
   deploy: (stack, services, options, onChunk) => stream('/api/deploy', { stack, services, ...options }, onChunk),
   down: (name, volumes, onChunk) => stream('/api/down', { name, volumes }, onChunk),

@@ -80,8 +80,14 @@ export function buildHandoff(stack, options, built) {
   }
 
   const domains = [...new Set(stack.services.flatMap((svc) => (svc.routes || []).filter((r) => r.host && r.service && r.port).map((r) => r.host)))];
+  const autoHttps = stack.services.some((svc) => (svc.volumes || []).some((v) => v.generated === 'Caddyfile') && (svc.routes || []).some((r) => r.host));
   if (domains.length) {
-    add(`${step++}. Point these domains at the server (DNS A or AAAA record). The proxy requests HTTPS certificates for them on first start, which needs ports 80 and 443 reachable from the internet:`, '');
+    add(
+      autoHttps
+        ? `${step++}. Point these domains at the server (DNS A or AAAA record). The proxy requests HTTPS certificates for them on first start, which needs ports 80 and 443 reachable from the internet:`
+        : `${step++}. Point these domains at the server (DNS A or AAAA record):`,
+      '',
+    );
     domains.forEach((d) => add(`   - \`${d}\``));
     add('');
   }
@@ -112,6 +118,12 @@ export function buildHandoff(stack, options, built) {
   if (images.length) add('docker compose pull');
   add('docker compose up -d', '```', '');
   add('Compose recreates only the services whose settings changed. To roll back, restore the previous file and run the same commands.', '');
+  const generated = (built.extraFiles || []).filter((f) => f.service);
+  if (generated.length) {
+    add('Compose does not notice a change inside a mounted file. After replacing a generated file, restart its service so it reads the new one:', '', '```bash');
+    for (const f of generated) add(`docker compose restart ${f.service}   # after replacing ${f.name}`);
+    add('```', '');
+  }
 
   const open = built.issues.filter((i) => i.level !== 'info');
   if (open.length) {

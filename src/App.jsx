@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react';
-import { Bell, BellOff, CircleAlert, Ellipsis, History, LogOut, Trash2, Download, FileDown, LayoutGrid, Play, Plus, Redo2, Rocket, Square, TriangleAlert, Undo2 } from 'lucide-react';
+import { Bell, BellOff, CircleAlert, Ellipsis, HardDrive, History, LogOut, Search, Trash2, Download, FileDown, LayoutGrid, Play, Plus, Redo2, Rocket, Square, TriangleAlert, Undo2 } from 'lucide-react';
 import { KINDS } from '../shared/templates.js';
 import { activityFor, findProblems, isUp, statusOf } from '../shared/runtime.js';
 import { useStore } from './store.js';
@@ -12,6 +12,11 @@ import ImportDialog from './components/ImportDialog.jsx';
 import DeployDialog from './components/DeployDialog.jsx';
 import KindIcon from './components/KindIcon.jsx';
 import Login from './components/Login.jsx';
+import ContextMenu from './components/ContextMenu.jsx';
+import ImagesDialog from './components/ImagesDialog.jsx';
+import Palette from './components/Palette.jsx';
+import ErrorBoundary from './components/ErrorBoundary.jsx';
+import { modKey, placeAt } from './place.js';
 
 function useOutsideClose(open, onClose) {
   const ref = useRef(null);
@@ -32,14 +37,12 @@ function useOutsideClose(open, onClose) {
 function AddMenu() {
   const [open, setOpen] = useState(false);
   const addService = useStore((s) => s.addService);
+  const openDialog = useStore((s) => s.openDialog);
+  const connected = useStore((s) => s.runtime.docker.connected);
   const flow = useReactFlow();
   const ref = useOutsideClose(open, () => setOpen(false));
   const add = (kind) => {
-    const pane = document.querySelector('.react-flow');
-    const rect = pane?.getBoundingClientRect();
-    const center = rect ? flow.screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }) : { x: 0, y: 0 };
-    const jitter = Math.round(Math.random() * 6) * 10;
-    addService(kind, { x: Math.round((center.x - 130 + jitter) / 10) * 10, y: Math.round((center.y - 60 + jitter) / 10) * 10 });
+    addService(kind, placeAt(flow));
     setOpen(false);
   };
   return (
@@ -47,6 +50,11 @@ function AddMenu() {
       <button type="button" className="btn" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}><Plus size={15} />Add service</button>
       {open ? (
         <div className="menu" role="menu">
+          <button type="button" role="menuitem" disabled={!connected} title={connected ? undefined : 'Start Docker to list its images'} onClick={() => { setOpen(false); openDialog({ type: 'images' }); }}>
+            <HardDrive size={16} />
+            <span>From an image on this machine…</span>
+          </button>
+          <hr />
           {Object.entries(KINDS).map(([kind, def]) => (
             <button type="button" key={kind} role="menuitem" onClick={() => add(kind)}>
               <KindIcon kind={kind} size={17} />
@@ -100,6 +108,7 @@ function TopBar() {
   const canRedo = useStore((s) => s.canRedo);
   const desktopAlerts = useStore((s) => s.desktopAlerts);
   const toggleDesktopAlerts = useStore((s) => s.toggleDesktopAlerts);
+  const setPalette = useStore((s) => s.setPalette);
   const [draft, setDraft] = useState(name);
   useEffect(() => setDraft(name), [name]);
   const commitName = () => {
@@ -135,6 +144,9 @@ function TopBar() {
 
       <span className="spacer" />
 
+      <button type="button" className="btn btn-quiet search-btn" onClick={() => setPalette(true)} title="Search services and actions">
+        <Search size={15} /><span className="hide-narrow">Search</span><kbd>{modKey()}K</kbd>
+      </button>
       <span className={`docker-pill ${docker.connected ? 'is-on' : 'is-off'}`} title={docker.connected ? `Connected through ${docker.socket}` : docker.error}>
         <i className="lamp" />
         {!runtimeLoaded ? 'Looking for Docker…' : docker.connected ? `Docker ${docker.version}` : 'Docker is not running'}
@@ -269,7 +281,9 @@ function Shell() {
       <main className={`workspace${selected ? ' has-inspector' : ''}`}>
         <div className="canvas">
           <Notices />
-          <div className="canvas-flow"><Canvas /></div>
+          <div className="canvas-flow">
+            <ErrorBoundary area="The canvas"><Canvas /></ErrorBoundary>
+          </div>
         </div>
         <Inspector />
       </main>
@@ -277,6 +291,9 @@ function Shell() {
       {dialog?.type === 'export' ? <ExportDialog /> : null}
       {dialog?.type === 'import' ? <ImportDialog initial={dialog.initial} /> : null}
       {dialog?.type === 'deploy' ? <DeployDialog key={dialog.mode || 'deploy'} services={dialog.services} mode={dialog.mode} /> : null}
+      {dialog?.type === 'images' ? <ImagesDialog pickFor={dialog.pickFor} point={dialog.point} /> : null}
+      <ContextMenu />
+      <Palette />
       {toast ? <div className={`toast toast-${toast.tone}`} role="status" key={toast.at}>{toast.message}</div> : null}
     </div>
   );
@@ -329,14 +346,30 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e) => {
-      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'z') return;
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      const state = useStore.getState();
+      if (!state.stack) return;
+      // Search opens from anywhere, even while typing in a field.
+      if (key === 'k') {
+        if (document.querySelector('dialog[open]')) return;
+        e.preventDefault();
+        state.setPalette(!state.paletteOpen);
+        return;
+      }
+      if (key !== 'z' && key !== 'd') return;
       const el = e.target;
       if (el instanceof HTMLElement && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
-      if (document.querySelector('dialog[open]')) return;
+      if (document.querySelector('dialog[open]') || state.paletteOpen) return;
+      if (key === 'd') {
+        if (!state.selectedId) return;
+        e.preventDefault();
+        state.duplicateService(state.selectedId);
+        return;
+      }
       e.preventDefault();
-      const { undo, redo } = useStore.getState();
-      if (e.shiftKey) redo();
-      else undo();
+      if (e.shiftKey) state.redo();
+      else state.undo();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -354,8 +387,10 @@ export default function App() {
   if (booted && !signedIn) return <Login />;
   if (!ready) return <div className="boot"><p>Loading the canvas…</p></div>;
   return (
-    <ReactFlowProvider>
-      <Shell />
-    </ReactFlowProvider>
+    <ErrorBoundary area="Quay">
+      <ReactFlowProvider>
+        <Shell />
+      </ReactFlowProvider>
+    </ErrorBoundary>
   );
 }

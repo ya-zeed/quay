@@ -463,3 +463,44 @@ export async function importFromDocker() {
   const out = results.filter(Boolean);
   return out;
 }
+
+/** Every tagged image on this machine, with what each one declares and which containers use it. */
+export async function listImages() {
+  const docker = await getDocker();
+  if (!docker) throw new Error(info.error);
+  const [images, containers] = await Promise.all([docker.listImages(), docker.listContainers({ all: true })]);
+  const usedBy = new Map();
+  for (const c of containers) {
+    if (!usedBy.has(c.ImageID)) usedBy.set(c.ImageID, []);
+    usedBy.get(c.ImageID).push((c.Names?.[0] || '').replace(/^\//, ''));
+  }
+  const tagged = images.filter((img) => (img.RepoTags || []).some((t) => t && t !== '<none>:<none>'));
+  const out = await Promise.all(
+    tagged.map(async (img) => {
+      let cfg = {};
+      try {
+        cfg = (await docker.getImage(img.Id).inspect()).Config || {};
+      } catch {
+        /* an image removed mid-listing still shows, without its details */
+      }
+      const exposedPorts = Object.keys(cfg.ExposedPorts || {})
+        .map((key) => {
+          const [port, protocol] = key.split('/');
+          return { port: Number(port), protocol: protocol || 'tcp' };
+        })
+        .filter((e) => Number.isInteger(e.port))
+        .sort((a, b) => a.port - b.port);
+      return {
+        id: img.Id,
+        tags: img.RepoTags.filter((t) => t && t !== '<none>:<none>').sort(),
+        size: img.Size,
+        created: img.Created * 1000,
+        usedBy: usedBy.get(img.Id) || [],
+        exposedPorts,
+        volumes: Object.keys(cfg.Volumes || {}).sort(),
+      };
+    }),
+  );
+  out.sort((a, b) => a.tags[0].localeCompare(b.tags[0]));
+  return { images: out, untagged: images.length - tagged.length };
+}

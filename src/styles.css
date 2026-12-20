@@ -460,3 +460,60 @@ select.input { padding-right: 4px; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
   .react-flow__edge.animated path { animation: none; }
 }
+
+/* ---- right-click menu ---- */
+.menu hr { height: 1px; margin: 5px 4px; border: 0; background: var(--rail-soft); }
+.menu button:focus-visible { outline: none; background: var(--hull-up); box-shadow: inset 0 0 0 1px var(--line); }
+.menu button svg { flex: none; color: var(--ink-2); }
+.menu button span { flex: 1; min-width: 0; white-space: nowrap; }
+.menu button.is-danger, .menu button.is-danger svg { color: var(--bad); }
+.ctx { position: fixed; top: 0; left: 0; z-index: 90; min-width: 232px; max-height: calc(100vh - 16px); overflow: auto; }
+.ctx button { height: 32px; }
+.ctx-title { padding: 6px 10px 7px; margin-bottom: 4px; border-bottom: 1px solid var(--rail-soft); color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 300px; }
+.ctx-more { margin-left: auto; }
+.node.is-menu { border-color: var(--line); box-shadow: 0 0 0 1px var(--line), 0 8px 24px rgba(5, 12, 24, 0.5); }
+kbd { font-family: var(--font-mono); font-size: 11.5px; line-height: 1; padding: 3px 5px; border: 1px solid var(--rail); border-radius: 4px; color: var(--ink-3); background: var(--water-deep); white-space: nowrap; }
+.search-btn { gap: 8px; }
+
+/* ---- quick search ---- */
+.palette-backdrop { position: fixed; inset: 0; z-index: 95; display: flex; justify-content: center; align-items: flex-start; padding: 12vh 16px 16px; background: rgba(8, 14, 26, 0.6); }
+.palette { width: min(600px, 100%); max-height: min(520px, 76vh); display: flex; flex-direction: column; border: 1px solid var(--rail); border-radius: 12px; background: var(--hull); box-shadow: 0 30px 80px rgba(3, 8, 18, 0.7); overflow: hidden; }
+.palette-input { display: flex; align-items: center; gap: 10px; padding: 0 14px; height: 50px; border-bottom: 1px solid var(--rail-soft); color: var(--ink-2); }
+.palette-input input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; font-size: 15.5px; color: var(--ink); }
+.palette-input input::placeholder { color: #6b80a2; }
+.palette-list { overflow: auto; padding: 6px; }
+.palette-group { padding: 9px 10px 4px; font-size: 12px; color: var(--ink-3); }
+.palette-item { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px; border-radius: 6px; cursor: pointer; }
+.palette-item.is-on { background: var(--hull-up); box-shadow: inset 0 0 0 1px var(--rail); }
+.palette-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-item .muted { font-size: 12.5px; white-space: nowrap; }
+.palette-dot { width: 16px; height: 16px; flex: none; display: grid; place-items: center; }
+.palette-dot::after { content: ''; width: 5px; height: 5px; border-radius: 50%; background: var(--ink-3); }
+.palette-enter { color: var(--ink-3); flex: none; }
+.palette-empty { padding: 18px 12px; }
+
+/* ---- images on this machine ---- */
+.search-field { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px; border: 1px solid var(--rail); border-radius: var(--radius); background: var(--water); color: var(--ink-2); }
+.search-field:focus-within { border-color: var(--line); }
+.search-field input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; color: var(--ink); }
+.image-list { list-style: none; padding: 0; display: flex; flex-direction: column; border: 1px solid var(--rail-soft); border-radius: 8px; background: var(--water); overflow: hidden; }
+.image-list li { display: flex; align-items: center; gap: 12px; padding: 9px 12px; }
+.image-list li + li { border-top: 1px solid var(--rail-soft); }
+.image-list li:hover { background: rgba(255, 255, 255, 0.03); }
+.image-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.image-ref { font-size: 13.5px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.image-meta { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.image-list .btn { flex: none; }
+.image-pick { display: flex; align-items: flex-end; gap: 8px; }
+.image-pick .field { flex: 1; min-width: 0; }
+
+/* ---- a part of the screen that failed ---- */
+.crash { height: 100%; display: grid; place-content: center; justify-items: center; gap: 10px; padding: 24px; text-align: center; color: var(--ink-2); }
+.crash h2 { font-family: var(--font-display); font-size: 20px; color: var(--ink); }
+.crash-detail { max-width: 560px; padding: 8px 10px; border: 1px solid var(--rail-soft); border-radius: var(--radius); background: var(--water-deep); color: var(--bad); overflow-wrap: anywhere; }
+.crash-compact { height: auto; place-content: start; justify-items: start; text-align: left; padding: 18px; }
+.crash .btn-row { justify-content: center; margin-top: 4px; }
+
+/* ---- several cards selected at once ---- */
+.react-flow__node.selected > .node { border-color: var(--crane); box-shadow: 0 0 0 1px var(--crane), 0 8px 24px rgba(5, 12, 24, 0.5); }
+.react-flow__nodesselection-rect, .react-flow__selection { border: 1px dashed var(--crane); background: color-mix(in srgb, var(--crane) 8%, transparent); border-radius: 6px; }

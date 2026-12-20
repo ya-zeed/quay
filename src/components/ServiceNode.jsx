@@ -36,10 +36,13 @@ function ServiceNode({ id }) {
   const history = useStore((s) => s.cpuHistory[id]);
   const act = useStore((s) => s.act);
   const select = useStore((s) => s.select);
-  if (!svc) return null;
-
   const probes = useStore((s) => s.checks.probes[id]);
   const drifted = useStore((s) => Boolean(s.checks.drift[id]?.length));
+  const menuOpen = useStore((s) => s.menu?.kind === 'node' && s.menu.id === id);
+  // A removed or renamed service can render once more before the canvas drops its card.
+  // Every hook above must run first, or React tears the whole page down.
+  if (!svc) return null;
+
   const status = statusOf(container, probes);
   const tone = connected ? STATUS_TONE[status] : 'off';
   const up = isUp(status);
@@ -51,7 +54,7 @@ function ServiceNode({ id }) {
   };
 
   return (
-    <div className={`node tone-${pending ? 'wait' : tone}${selected ? ' is-selected' : ''}`}>
+    <div className={`node tone-${pending ? 'wait' : tone}${selected ? ' is-selected' : ''}${menuOpen ? ' is-menu' : ''}`}>
       <Handle type="target" position={Position.Left} title="Other services link here when they depend on this one" />
       <div className="node-spine" />
       <div className="node-head">

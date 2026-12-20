@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { autoLayout } from '../shared/compose.js';
 import { STATUS_TONE, matchContainers, statusOf, isUp } from '../shared/runtime.js';
-import { createService, uniqueId } from '../shared/templates.js';
+import { createService, duplicateService as copyOf, serviceFromImage, uniqueId } from '../shared/templates.js';
 import { api, setUnauthorizedHandler } from './api.js';
 
 let saveTimer = null;
@@ -75,7 +75,10 @@ export const useStore = create((set, get) => {
     if (!from.length) return;
     const stack = from.pop();
     to.push(get().stack);
+    // A message about the step being undone would now be wrong.
+    clearTimeout(toastTimer);
     set((s) => ({
+      toast: null,
       stack,
       matched: matchContainers(stack, s.runtime.containers),
       selectedId: stack.services.some((x) => x.id === s.selectedId) ? s.selectedId : null,
@@ -134,7 +137,9 @@ export const useStore = create((set, get) => {
     cpuHistory: {},
     selectedId: null,
     tab: 'overview',
-    dialog: null, // { type: 'export' | 'import' | 'deploy', ... }
+    dialog: null, // { type: 'export' | 'import' | 'deploy' | 'images', ... }
+    menu: null, // the right-click menu: { kind: 'node' | 'edge' | 'pane', id?, x, y }
+    paletteOpen: false,
     toast: null, // { message, tone, at }
     pending: {}, // serviceId -> 'start' | 'stop' | 'restart'
     layoutVersion: 0, // bump to re-place the cards from the stack's positions
@@ -259,6 +264,9 @@ export const useStore = create((set, get) => {
     setTab: (tab) => set({ tab }),
     openDialog: (dialog) => set({ dialog }),
     closeDialog: () => set({ dialog: null }),
+    openMenu: (menu) => set({ menu }),
+    closeMenu: () => set({ menu: null }),
+    setPalette: (open) => set({ paletteOpen: Boolean(open), menu: null }),
 
     setStackField: (key, value) => mutate((stack) => { stack[key] = value; }),
 
@@ -267,11 +275,18 @@ export const useStore = create((set, get) => {
       if (svc) fn(svc);
     }),
 
-    moveService: (id, position) => {
-      const current = get().stack.services.find((s) => s.id === id);
-      if (!current || (current.position.x === position.x && current.position.y === position.y)) return;
+    moveService: (id, position) => get().moveServices([{ id, position }]),
+
+    // Saves where one or several dragged cards ended up, as one step of history.
+    moveServices(moves) {
+      const byId = new Map(get().stack.services.map((s) => [s.id, s]));
+      const changed = moves.filter((m) => {
+        const cur = byId.get(m.id);
+        return cur && (cur.position.x !== m.position.x || cur.position.y !== m.position.y);
+      });
+      if (!changed.length) return;
       mutate((stack) => {
-        stack.services.find((s) => s.id === id).position = position;
+        for (const m of changed) stack.services.find((s) => s.id === m.id).position = m.position;
       });
     },
 
@@ -283,12 +298,52 @@ export const useStore = create((set, get) => {
       return svc.id;
     },
 
-    removeService: (id) => {
+    // A new service for an image that is already on this machine.
+    addFromImage(image, position) {
+      const svc = serviceFromImage(image, get().stack.services);
+      svc.position = position;
+      mutate((stack) => { stack.services.push(svc); }, { selectedId: svc.id, tab: 'settings' });
+      return svc.id;
+    },
+
+    duplicateService(id) {
+      const { services } = get().stack;
+      const original = services.find((s) => s.id === id);
+      if (!original) return null;
+      const copy = copyOf(original, services);
+      mutate((stack) => { stack.services.push(copy); }, { selectedId: copy.id, tab: 'settings' });
+      notify(`Copied ${id} as ${copy.id}, with its own ports and volumes.`);
+      return copy.id;
+    },
+
+    removeService: (id) => get().removeServices([id]),
+
+    // Takes services off the canvas in one step of history. Their containers keep running.
+    removeServices(ids) {
+      const gone = new Set(ids.filter((id) => get().stack.services.some((s) => s.id === id)));
+      if (!gone.size) return;
       mutate((stack) => {
-        stack.services = stack.services.filter((s) => s.id !== id);
-        for (const s of stack.services) s.dependsOn = s.dependsOn.filter((d) => d.service !== id);
-      }, { selectedId: null });
-      notify(`Removed ${id}. Press ${/Mac/i.test(navigator.platform) ? '⌘Z' : 'Ctrl+Z'} to bring it back.`);
+        stack.services = stack.services.filter((s) => !gone.has(s.id));
+        for (const s of stack.services) s.dependsOn = s.dependsOn.filter((d) => !gone.has(d.service));
+      }, gone.has(get().selectedId) ? { selectedId: null } : {});
+      const undo = /Mac/i.test(navigator.platform) ? '⌘Z' : 'Ctrl+Z';
+      notify(gone.size === 1 ? `Removed ${[...gone][0]}. Press ${undo} to bring it back.` : `Removed ${gone.size} services. Press ${undo} to bring them back.`);
+    },
+
+    // Start, stop or restart several services at once.
+    async actMany(ids, action) {
+      const { matched, act } = get();
+      const targets = ids.filter((id) => {
+        const c = matched[id];
+        if (!c) return false;
+        const up = isUp(statusOf(c));
+        return action === 'start' ? !up : action === 'stop' ? up : true;
+      });
+      if (!targets.length) {
+        notify(action === 'start' ? 'None of the selected services is stopped.' : action === 'stop' ? 'None of the selected services is running.' : 'None of the selected services has a container yet.');
+        return;
+      }
+      await Promise.all(targets.map((id) => act(id, action)));
     },
 
     // Returns an error message, or null when the rename went through.
