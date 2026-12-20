@@ -498,7 +498,7 @@ export function lintStack(stack, options = {}) {
       const key = `${p.hostIp || '*'}:${p.host}/${p.protocol || 'tcp'}`;
       if (hostPorts.has(key)) add('error', svc.id, `Host port ${p.host} is also published by ${hostPorts.get(key)}. Only one container can bind it.`);
       else hostPorts.set(key, svc.id);
-      if (production && ['postgres', 'redis'].includes(svc.kind)) {
+      if (production && ['postgres', 'redis', 'mysql', 'mariadb', 'mongo'].includes(svc.kind)) {
         add('warn', svc.id, `Port ${p.host} is published on the production host. Databases are usually reachable only from other services.`);
       }
     }

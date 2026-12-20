@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ReactFlowProvider, useReactFlow } from '@xyflow/react';
-import { Bell, BellOff, CircleAlert, Ellipsis, HardDrive, History, LogOut, Search, Trash2, Download, FileDown, LayoutGrid, Play, Plus, Redo2, Rocket, Square, TriangleAlert, Undo2 } from 'lucide-react';
-import { KINDS } from '../shared/templates.js';
+import { ReactFlowProvider } from '@xyflow/react';
+import { Bell, BellOff, CircleAlert, Ellipsis, History, LogOut, Search, Trash2, Download, FileDown, LayoutGrid, Play, Plus, Redo2, Rocket, Square, TriangleAlert, Undo2 } from 'lucide-react';
 import { activityFor, findProblems, isUp, statusOf } from '../shared/runtime.js';
 import { useStore } from './store.js';
 import { clockTime } from './format.js';
@@ -10,13 +9,13 @@ import Inspector from './components/Inspector.jsx';
 import ExportDialog from './components/ExportDialog.jsx';
 import ImportDialog from './components/ImportDialog.jsx';
 import DeployDialog from './components/DeployDialog.jsx';
-import KindIcon from './components/KindIcon.jsx';
 import Login from './components/Login.jsx';
 import ContextMenu from './components/ContextMenu.jsx';
 import ImagesDialog from './components/ImagesDialog.jsx';
+import AddServiceDialog from './components/AddServiceDialog.jsx';
 import Palette from './components/Palette.jsx';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
-import { modKey, placeAt } from './place.js';
+import { modKey } from './place.js';
 
 function useOutsideClose(open, onClose) {
   const ref = useRef(null);
@@ -32,39 +31,6 @@ function useOutsideClose(open, onClose) {
     };
   }, [open, onClose]);
   return ref;
-}
-
-function AddMenu() {
-  const [open, setOpen] = useState(false);
-  const addService = useStore((s) => s.addService);
-  const openDialog = useStore((s) => s.openDialog);
-  const connected = useStore((s) => s.runtime.docker.connected);
-  const flow = useReactFlow();
-  const ref = useOutsideClose(open, () => setOpen(false));
-  const add = (kind) => {
-    addService(kind, placeAt(flow));
-    setOpen(false);
-  };
-  return (
-    <div className="menu-wrap" ref={ref}>
-      <button type="button" className="btn" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}><Plus size={15} />Add service</button>
-      {open ? (
-        <div className="menu" role="menu">
-          <button type="button" role="menuitem" disabled={!connected} title={connected ? undefined : 'Start Docker to list its images'} onClick={() => { setOpen(false); openDialog({ type: 'images' }); }}>
-            <HardDrive size={16} />
-            <span>From an image on this machine…</span>
-          </button>
-          <hr />
-          {Object.entries(KINDS).map(([kind, def]) => (
-            <button type="button" key={kind} role="menuitem" onClick={() => add(kind)}>
-              <KindIcon kind={kind} size={17} />
-              <span>{kind === 'custom' ? 'Any Docker image' : def.label}</span>
-            </button>
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
 }
 
 function MoreMenu() {
@@ -133,7 +99,7 @@ function TopBar() {
       <span className={`save save-${saveState}`}>{saveState === 'saving' ? 'Saving…' : saveState === 'failed' ? 'Not saved' : 'Saved'}</span>
 
       <div className="topbar-tools">
-        <AddMenu />
+        <button type="button" className="btn" onClick={() => openDialog({ type: 'add' })}><Plus size={15} />Add service</button>
         <button type="button" className="btn" onClick={() => openDialog({ type: 'import' })}><FileDown size={15} />Import</button>
         <button type="button" className="btn btn-quiet" title="Line the services up by what depends on what" onClick={arrange}><LayoutGrid size={15} /><span className="hide-narrow">Tidy up</span></button>
         <div className="btn-group">
@@ -292,6 +258,7 @@ function Shell() {
       {dialog?.type === 'import' ? <ImportDialog initial={dialog.initial} /> : null}
       {dialog?.type === 'deploy' ? <DeployDialog key={dialog.mode || 'deploy'} services={dialog.services} mode={dialog.mode} /> : null}
       {dialog?.type === 'images' ? <ImagesDialog pickFor={dialog.pickFor} point={dialog.point} /> : null}
+      {dialog?.type === 'add' ? <AddServiceDialog point={dialog.point} /> : null}
       <ContextMenu />
       <Palette />
       {toast ? <div className={`toast toast-${toast.tone}`} role="status" key={toast.at}>{toast.message}</div> : null}

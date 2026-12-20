@@ -1,9 +1,16 @@
-import { siAngular, siCaddy, siDocker, siMqtt, siNestjs, siNginx, siPostgresql, siRedis } from 'simple-icons';
-import { ShieldCheck, Smartphone } from 'lucide-react';
+import {
+  siAdminer, siAngular, siCaddy, siDocker, siGrafana, siKeycloak, siLaravel, siMariadb, siMeilisearch, siMongodb, siMqtt, siMysql, siNatsdotio, siNestjs,
+  siNginx, siNodedotjs, siPostgresql, siPrometheus, siRabbitmq, siRedis,
+} from 'simple-icons';
+import { FileText, Mail, ShieldCheck, Smartphone } from 'lucide-react';
 import { KINDS } from '../../shared/templates.js';
 
-const BRAND = { nestjs: siNestjs, angular: siAngular, postgres: siPostgresql, redis: siRedis, mqtt: siMqtt, proxy: siCaddy, nginx: siNginx, custom: siDocker };
-const LUCIDE = { 'step-ca': ShieldCheck, nanomdm: Smartphone };
+const BRAND = {
+  nestjs: siNestjs, angular: siAngular, node: siNodedotjs, php: siLaravel, postgres: siPostgresql, mysql: siMysql, mariadb: siMariadb, mongo: siMongodb,
+  redis: siRedis, mqtt: siMqtt, rabbitmq: siRabbitmq, nats: siNatsdotio, proxy: siCaddy, nginx: siNginx, adminer: siAdminer, pgadmin: siPostgresql,
+  redisinsight: siRedis, meilisearch: siMeilisearch, grafana: siGrafana, prometheus: siPrometheus, keycloak: siKeycloak, custom: siDocker,
+};
+const LUCIDE = { 'step-ca': ShieldCheck, nanomdm: Smartphone, mailpit: Mail, gotenberg: FileText };
 
 export default function KindIcon({ kind, size = 18 }) {
   const color = (KINDS[kind] || KINDS.custom).color;

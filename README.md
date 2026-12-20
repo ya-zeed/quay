@@ -72,6 +72,12 @@ Windows). Set `DOCKER_HOST` to point it somewhere else.
   to take them off the canvas, or right-click for start, stop, restart and deploy.
 - **Search**: Ctrl/Cmd+K finds any service or action. Ctrl/Cmd+D duplicates the
   selected service with its own name, ports and volumes.
+- **Ready-made services**: Add service opens a searchable list, grouped by purpose:
+  NestJS, Angular, Node.js and PHP apps; PostgreSQL, MySQL, MariaDB, MongoDB and
+  Redis; MQTT, RabbitMQ and NATS; nginx and the HTTPS proxy; Adminer, pgAdmin, Redis
+  Insight, Mailpit, Gotenberg and Meilisearch; Grafana and Prometheus; Keycloak,
+  step-ca and NanoMDM. Each comes with its image, ports, volumes, variables and a
+  health check, and a new one never takes a host port another card already uses.
 - **Images on this machine**: Add service → From an image on this machine lists every
   image Docker already has, with size, age and what uses it. Adding one fills in the
   ports and volumes the image declares. The same list sets the image of an existing

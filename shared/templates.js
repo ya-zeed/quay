@@ -1,23 +1,49 @@
 // Service templates and the starter stack. Shared by the server and the browser.
 
+// The order the Add window lists the groups in.
+export const GROUPS = ['Your apps', 'Databases', 'Messaging', 'Web and proxy', 'Tools', 'Monitoring', 'Identity and devices', 'Other'];
+
+// `web` is the container port that serves a page a browser can open: a number, null for
+// services that do not speak HTTP, or left out to mean "the first published port".
 export const KINDS = {
-  nestjs: { label: 'NestJS', color: '#EA2845', match: /nest/i },
-  angular: { label: 'Angular', color: '#DD0031', match: /angular|nginx/i },
-  postgres: { label: 'PostgreSQL', color: '#6C9BD9', match: /postgres|postgis|timescale|pgvector/i },
-  redis: { label: 'Redis', color: '#FF5A4F', match: /redis|valkey|dragonfly/i },
-  mqtt: { label: 'MQTT broker', color: '#B46BD6', match: /mosquitto|emqx|mqtt|vernemq|hivemq/i },
-  'step-ca': { label: 'step-ca', color: '#F2C230', match: /step-ca|smallstep/i },
-  nanomdm: { label: 'NanoMDM', color: '#9FB3CC', match: /nanomdm|micromdm/i },
-  proxy: { label: 'HTTPS proxy', color: '#2FC1A6', match: /(^|[\/\s])(caddy|traefik|haproxy|nginx-proxy-manager|nginx-proxy)(:|\s|$)/i },
-  nginx: { label: 'nginx', color: '#3BC46A', match: /(^|[\/\s])nginx(-unprivileged)?(:|\s|$)/i },
-  custom: { label: 'Service', color: '#5CC8E8', match: null },
+  nestjs: { label: 'NestJS', group: 'Your apps', hint: 'API from your Dockerfile', color: '#EA2845', match: /nest/i },
+  angular: { label: 'Angular', group: 'Your apps', hint: 'Built site served on port 80', color: '#DD0031', match: /angular|nginx/i },
+  node: { label: 'Node.js', group: 'Your apps', hint: 'Node app from your Dockerfile', color: '#6CC24A', match: null },
+  php: { label: 'PHP / Laravel', group: 'Your apps', hint: 'PHP app from your Dockerfile', color: '#A0A8E0', match: null },
+  postgres: { label: 'PostgreSQL', group: 'Databases', hint: 'Relational database', color: '#6C9BD9', web: null, match: /postgres|postgis|timescale|pgvector/i },
+  mysql: { label: 'MySQL', group: 'Databases', hint: 'Relational database', color: '#5BA3D0', web: null, match: /(^|[\/\s])(mysql|mysql-server|percona)(:|\s|$)/i },
+  mariadb: { label: 'MariaDB', group: 'Databases', hint: 'MySQL-compatible database', color: '#D9A066', web: null, match: /mariadb/i },
+  mongo: { label: 'MongoDB', group: 'Databases', hint: 'Document database', color: '#4DB33D', web: null, match: /(^|[\/\s])(mongo|mongodb|mongodb-community-server)(:|\s|$)/i },
+  redis: { label: 'Redis', group: 'Databases', hint: 'Cache and key-value store', color: '#FF5A4F', web: null, match: /redis|valkey|dragonfly/i },
+  mqtt: { label: 'MQTT broker', group: 'Messaging', hint: 'Mosquitto, for devices', color: '#B46BD6', web: null, match: /mosquitto|emqx|mqtt|vernemq|hivemq/i },
+  rabbitmq: { label: 'RabbitMQ', group: 'Messaging', hint: 'Message queue', color: '#FF7A1A', web: 15672, match: /rabbitmq/i },
+  nats: { label: 'NATS', group: 'Messaging', hint: 'Messaging with JetStream', color: '#27AAE1', web: 8222, match: /(^|[\/\s])nats(-server)?(:|\s|$)/i },
+  proxy: { label: 'HTTPS proxy', group: 'Web and proxy', hint: 'Caddy, automatic certificates', color: '#2FC1A6', match: /(^|[\/\s])(caddy|traefik|haproxy|nginx-proxy-manager|nginx-proxy)(:|\s|$)/i },
+  nginx: { label: 'nginx', group: 'Web and proxy', hint: 'Serves a site, forwards paths', color: '#3BC46A', match: /(^|[\/\s])nginx(-unprivileged)?(:|\s|$)/i },
+  adminer: { label: 'Adminer', group: 'Tools', hint: 'Web page for SQL databases', color: '#7DB1D9', web: 8080, match: /(^|[\/\s])adminer(:|\s|$)/i },
+  pgadmin: { label: 'pgAdmin', group: 'Tools', hint: 'Web page for PostgreSQL', color: '#6C9BD9', web: 80, match: /pgadmin/i },
+  redisinsight: { label: 'Redis Insight', group: 'Tools', hint: 'Web page for Redis', color: '#FF5A4F', web: 5540, match: /redis-?insight/i },
+  mailpit: { label: 'Mailpit', group: 'Tools', hint: 'Catches test mail', color: '#5CC8E8', web: 8025, match: /mailpit/i },
+  gotenberg: { label: 'Gotenberg', group: 'Tools', hint: 'HTML and documents to PDF', color: '#F2C230', web: null, match: /gotenberg/i },
+  meilisearch: { label: 'Meilisearch', group: 'Tools', hint: 'Search engine', color: '#FF5CAA', web: 7700, match: /meilisearch/i },
+  grafana: { label: 'Grafana', group: 'Monitoring', hint: 'Dashboards', color: '#F58B3C', web: 3000, match: /(^|[\/\s])grafana(-oss|-enterprise)?(:|\s|$)/i },
+  prometheus: { label: 'Prometheus', group: 'Monitoring', hint: 'Collects metrics', color: '#E6522C', web: 9090, match: /(^|[\/\s])prometheus(:|\s|$)/i },
+  keycloak: { label: 'Keycloak', group: 'Identity and devices', hint: 'Sign-in and single sign-on', color: '#7FB5E6', web: 8080, match: /keycloak/i },
+  'step-ca': { label: 'step-ca', group: 'Identity and devices', hint: 'Private certificate authority', color: '#F2C230', web: null, match: /step-ca|smallstep/i },
+  nanomdm: { label: 'NanoMDM', group: 'Identity and devices', hint: 'Apple device management', color: '#9FB3CC', match: /nanomdm|micromdm/i },
+  custom: { label: 'Service', group: 'Other', hint: 'Set the image yourself', color: '#5CC8E8', match: null },
 };
+
+// Checked in this order, so "redis-insight" is not taken for Redis and "pgadmin" not for PostgreSQL.
+const DETECT_ORDER = [
+  'redisinsight', 'pgadmin', 'adminer', 'mailpit', 'gotenberg', 'meilisearch', 'grafana', 'prometheus', 'keycloak', 'rabbitmq', 'nats',
+  'mariadb', 'mysql', 'mongo', 'postgres', 'redis', 'mqtt', 'step-ca', 'nanomdm', 'proxy', 'nginx',
+];
 
 export function detectKind(image = '', name = '') {
   const hay = `${image} ${name}`;
-  for (const [kind, def] of Object.entries(KINDS)) {
-    if (kind === 'custom' || kind === 'nestjs' || kind === 'angular') continue;
-    if (def.match?.test(hay)) return kind;
+  for (const kind of DETECT_ORDER) {
+    if (KINDS[kind].match?.test(hay)) return kind;
   }
   if (/(^|[^a-z])(front|frontend|web|webapp|ui|angular|nginx)([^a-z]|$)/i.test(hay)) return 'angular';
   if (/(^|[^a-z])(api|backend|server|nest|nestjs)([^a-z]|$)/i.test(hay)) return 'nestjs';
@@ -140,6 +166,117 @@ const TEMPLATES = {
     probes: [probe('http', 80, '/nginx-health')],
     routes: [],
   }),
+  node: (id) => ({
+    source: { type: 'build', image: `registry.example.com/${id}:1.0.0`, context: `./${id}`, dockerfile: 'Dockerfile', target: '' },
+    env: [env('NODE_ENV', 'production'), env('PORT', '3000')],
+    ports: [port(3000, 3000)],
+    probes: [probe('tcp', 3000)],
+  }),
+  php: (id) => ({
+    source: { type: 'build', image: `registry.example.com/${id}:1.0.0`, context: `./${id}`, dockerfile: 'Dockerfile', target: '' },
+    env: [env('APP_ENV', 'production')],
+    ports: [port(8000, 80)],
+    probes: [probe('http', 80, '/')],
+  }),
+  mysql: () => ({
+    source: { type: 'image', image: 'mysql:8.4', context: '', dockerfile: '', target: '' },
+    env: [env('MYSQL_DATABASE', 'app'), env('MYSQL_USER', 'app'), env('MYSQL_PASSWORD', 'change-me', true), env('MYSQL_ROOT_PASSWORD', 'change-me', true)],
+    ports: [port(3306, 3306, 'dev')],
+    volumes: [vol('mysql-data', '/var/lib/mysql')],
+    healthcheck: hc('mysqladmin ping -h 127.0.0.1 -uroot -p"$${MYSQL_ROOT_PASSWORD}" --silent', '10s', '5s', 10, '30s'),
+  }),
+  mariadb: () => ({
+    source: { type: 'image', image: 'mariadb:11.4', context: '', dockerfile: '', target: '' },
+    env: [env('MARIADB_DATABASE', 'app'), env('MARIADB_USER', 'app'), env('MARIADB_PASSWORD', 'change-me', true), env('MARIADB_ROOT_PASSWORD', 'change-me', true)],
+    ports: [port(3306, 3306, 'dev')],
+    volumes: [vol('mariadb-data', '/var/lib/mysql')],
+    healthcheck: hc('healthcheck.sh --connect --innodb_initialized', '10s', '5s', 10, '30s'),
+  }),
+  mongo: () => ({
+    source: { type: 'image', image: 'mongo:7.0', context: '', dockerfile: '', target: '' },
+    env: [env('MONGO_INITDB_ROOT_USERNAME', 'root'), env('MONGO_INITDB_ROOT_PASSWORD', 'change-me', true)],
+    ports: [port(27017, 27017, 'dev')],
+    volumes: [vol('mongo-data', '/data/db')],
+    healthcheck: hc(`mongosh --quiet --eval "db.adminCommand('ping').ok" | grep -q 1`, '10s', '5s', 10, '20s'),
+  }),
+  rabbitmq: () => ({
+    source: { type: 'image', image: 'rabbitmq:3.13-management-alpine', context: '', dockerfile: '', target: '' },
+    env: [env('RABBITMQ_DEFAULT_USER', 'app'), env('RABBITMQ_DEFAULT_PASS', 'change-me', true)],
+    ports: [port(5672, 5672, 'dev'), port(15672, 15672, 'dev')],
+    volumes: [vol('rabbitmq-data', '/var/lib/rabbitmq')],
+    healthcheck: hc('rabbitmq-diagnostics -q ping', '15s', '10s', 5, '30s'),
+    probes: [probe('tcp', 5672)],
+  }),
+  nats: () => ({
+    source: { type: 'image', image: 'nats:2.10-alpine', context: '', dockerfile: '', target: '' },
+    // JetStream with its data kept in a volume, and the monitoring page on 8222.
+    command: '-js -sd /data -m 8222',
+    ports: [port(4222, 4222, 'dev'), port(8222, 8222, 'dev')],
+    volumes: [vol('nats-data', '/data')],
+    healthcheck: hc('wget -qO- http://127.0.0.1:8222/healthz >/dev/null || exit 1', '15s', '5s', 5),
+    probes: [probe('http', 8222, '/healthz')],
+  }),
+  adminer: () => ({
+    source: { type: 'image', image: 'adminer:4', context: '', dockerfile: '', target: '' },
+    ports: [port(8080, 8080, 'dev')],
+    probes: [probe('http', 8080, '/')],
+  }),
+  pgadmin: () => ({
+    source: { type: 'image', image: 'dpage/pgadmin4:8', context: '', dockerfile: '', target: '' },
+    env: [env('PGADMIN_DEFAULT_EMAIL', 'admin@example.com'), env('PGADMIN_DEFAULT_PASSWORD', 'change-me', true)],
+    ports: [port(5050, 80, 'dev')],
+    volumes: [vol('pgadmin-data', '/var/lib/pgadmin')],
+    probes: [probe('http', 80, '/misc/ping')],
+  }),
+  redisinsight: () => ({
+    source: { type: 'image', image: 'redis/redisinsight:2.60', context: '', dockerfile: '', target: '' },
+    ports: [port(5540, 5540, 'dev')],
+    volumes: [vol('redisinsight-data', '/data')],
+    probes: [probe('http', 5540, '/api/health/')],
+  }),
+  mailpit: () => ({
+    source: { type: 'image', image: 'axllent/mailpit:v1.21', context: '', dockerfile: '', target: '' },
+    // Apps send mail to port 1025; the inbox page is on 8025.
+    ports: [port(1025, 1025, 'dev'), port(8025, 8025, 'dev')],
+    probes: [probe('http', 8025, '/readyz')],
+  }),
+  gotenberg: () => ({
+    source: { type: 'image', image: 'gotenberg/gotenberg:8', context: '', dockerfile: '', target: '' },
+    ports: [port(3000, 3000, 'dev')],
+    healthcheck: hc('curl -fsS http://127.0.0.1:3000/health >/dev/null || exit 1', '15s', '5s', 5, '10s'),
+    probes: [probe('http', 3000, '/health')],
+  }),
+  meilisearch: () => ({
+    source: { type: 'image', image: 'getmeili/meilisearch:v1.11', context: '', dockerfile: '', target: '' },
+    // In production mode Meilisearch refuses to start with a key shorter than 16 characters.
+    env: [env('MEILI_ENV', 'production'), env('MEILI_MASTER_KEY', 'change-me-to-a-long-random-key', true)],
+    ports: [port(7700, 7700, 'dev')],
+    volumes: [vol('meili-data', '/meili_data')],
+    probes: [probe('http', 7700, '/health')],
+  }),
+  grafana: () => ({
+    source: { type: 'image', image: 'grafana/grafana:11.4.0', context: '', dockerfile: '', target: '' },
+    env: [env('GF_SECURITY_ADMIN_USER', 'admin'), env('GF_SECURITY_ADMIN_PASSWORD', 'change-me', true)],
+    ports: [port(3030, 3000, 'dev')],
+    volumes: [vol('grafana-data', '/var/lib/grafana')],
+    probes: [probe('http', 3000, '/api/health')],
+  }),
+  prometheus: () => ({
+    source: { type: 'image', image: 'prom/prometheus:v2.55.1', context: '', dockerfile: '', target: '' },
+    ports: [port(9090, 9090, 'dev')],
+    volumes: [vol('prometheus-data', '/prometheus')],
+    healthcheck: hc('wget -qO- http://127.0.0.1:9090/-/healthy >/dev/null || exit 1', '15s', '5s', 5),
+    probes: [probe('http', 9090, '/-/healthy')],
+  }),
+  keycloak: () => ({
+    source: { type: 'image', image: 'quay.io/keycloak/keycloak:26.0', context: '', dockerfile: '', target: '' },
+    // Development mode: plain HTTP and a built-in database. Change the command for production.
+    command: 'start-dev',
+    env: [env('KC_BOOTSTRAP_ADMIN_USERNAME', 'admin'), env('KC_BOOTSTRAP_ADMIN_PASSWORD', 'change-me', true)],
+    ports: [port(8080, 8080, 'dev')],
+    volumes: [vol('keycloak-data', '/opt/keycloak/data')],
+    probes: [probe('http', 8080, '/')],
+  }),
   custom: () => ({}),
 };
 
@@ -152,8 +289,9 @@ export function uniqueId(base, taken) {
 }
 
 export function createService(kind, takenIds = [], preferredId) {
-  const defaults = { nestjs: 'api', angular: 'web', postgres: 'postgres', redis: 'redis', mqtt: 'mqtt', 'step-ca': 'step-ca', nanomdm: 'nanomdm', proxy: 'proxy', nginx: 'nginx', custom: 'service' };
-  const id = uniqueId(preferredId || defaults[kind] || 'service', takenIds);
+  const defaults = { nestjs: 'api', angular: 'web', node: 'app', php: 'app', custom: 'service' };
+  // Every other kind is named after itself: postgres, rabbitmq, grafana.
+  const id = uniqueId(preferredId || defaults[kind] || (TEMPLATES[kind] ? kind : 'service'), takenIds);
   return { ...blankService(id, kind), ...(TEMPLATES[kind] || TEMPLATES.custom)(id) };
 }
 
@@ -165,6 +303,13 @@ function freeHostPort(wanted, taken) {
   while (taken.includes(String(n)) && n < 65535) n += 1;
   taken.push(String(n));
   return String(n);
+}
+
+/** Moves a new service's host ports off the ones other services on the canvas already publish. */
+export function avoidPortClashes(svc, services) {
+  const taken = hostPortsOf(services);
+  for (const p of svc.ports) if (p.host !== '' && p.host != null) p.host = freeHostPort(p.host, taken);
+  return svc;
 }
 
 /**

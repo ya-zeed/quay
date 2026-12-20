@@ -517,3 +517,17 @@ kbd { font-family: var(--font-mono); font-size: 11.5px; line-height: 1; padding:
 /* ---- several cards selected at once ---- */
 .react-flow__node.selected > .node { border-color: var(--crane); box-shadow: 0 0 0 1px var(--crane), 0 8px 24px rgba(5, 12, 24, 0.5); }
 .react-flow__nodesselection-rect, .react-flow__selection { border: 1px dashed var(--crane); background: color-mix(in srgb, var(--crane) 8%, transparent); border-radius: 6px; }
+
+/* ---- add a service ---- */
+.add-top { display: flex; gap: 8px; align-items: center; }
+.add-top .search-field { flex: 1; min-width: 0; }
+.add-top .btn { flex: none; }
+.add-group h3 { margin: 2px 0 8px; font-size: 12.5px; font-weight: 600; color: var(--ink-3); }
+.add-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+.add-tile { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 1px solid var(--rail-soft); border-radius: 8px; background: var(--water); text-align: left; min-width: 0; }
+.add-tile:hover, .add-tile:focus-visible { border-color: var(--line); background: var(--hull-up); outline: none; }
+.add-tile.is-first { border-color: var(--crane); }
+.add-text { display: flex; flex-direction: column; min-width: 0; }
+.add-text strong { font-family: var(--font-display); font-weight: 700; font-size: 14.5px; }
+.add-text span { font-size: 12.5px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 640px) { .add-top { flex-direction: column; align-items: stretch; } }

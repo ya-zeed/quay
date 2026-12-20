@@ -29,6 +29,7 @@ function buildCommands(s, flow) {
     out.push({ group: 'Service actions', kind: svc.kind, label: `Duplicate ${svc.id}`, deep: true, words: 'copy clone', run: () => s.duplicateService(svc.id) });
   }
   const act = (label, run, words = '', disabled = false) => { if (!disabled) out.push({ group: 'Actions', label, words, run }); };
+  act('Add a service…', () => s.openDialog({ type: 'add' }), 'new create');
   act('Deploy the stack…', () => s.openDialog({ type: 'deploy' }), 'up start', !connected);
   act('Export compose…', () => s.openDialog({ type: 'export' }), 'yaml yml production download');
   act('Import services…', () => s.openDialog({ type: 'import' }), 'compose containers');
@@ -42,7 +43,8 @@ function buildCommands(s, flow) {
   act("Remove the stack's containers…", () => s.openDialog({ type: 'deploy', mode: 'down' }), 'down delete tear', !connected);
   for (const [kind, def] of Object.entries(KINDS)) {
     const name = kind === 'custom' ? 'a service from any Docker image' : def.label;
-    out.push({ group: 'Add', kind, label: `Add ${name}`, words: 'new create', run: () => s.addService(kind, placeAt(flow)) });
+    // Listed only while searching: there are too many to show up front.
+    out.push({ group: 'Add', kind, label: `Add ${name}`, deep: true, words: `new create ${def.hint} ${def.group}`, run: () => s.addService(kind, placeAt(flow)) });
   }
   return out;
 }

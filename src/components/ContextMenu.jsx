@@ -19,18 +19,6 @@ function useItems(menu, view, setView) {
   const connected = s.runtime.docker.connected;
   const point = { x: menu.x, y: menu.y };
 
-  if (view === 'add') {
-    return [
-      { label: 'Back', icon: ArrowLeft, keep: true, onSelect: () => setView('root') },
-      SEP,
-      ...Object.entries(KINDS).map(([kind, def]) => ({
-        label: kind === 'custom' ? 'Any Docker image' : def.label,
-        kindIcon: kind,
-        onSelect: () => s.addService(kind, placeAt(flow, point)),
-      })),
-    ];
-  }
-
   if (menu.kind === 'node') {
     const svc = s.stack.services.find((x) => x.id === menu.id);
     if (!svc) return [];
@@ -38,8 +26,10 @@ function useItems(menu, view, setView) {
     const up = isUp(statusOf(c, s.checks.probes[svc.id]));
     const busy = Boolean(s.pending[svc.id]);
     // Databases and brokers do not speak HTTP, so a browser link would only show an error.
-    const web = !['postgres', 'redis', 'mqtt'].includes(svc.kind);
-    const open = web ? svc.ports.find((p) => p.access !== 'internal' && p.host !== '' && p.host != null && (p.protocol || 'tcp') === 'tcp') : null;
+    // Kinds with a known page (RabbitMQ's management page, Mailpit's inbox) open that port.
+    const web = (KINDS[svc.kind] || KINDS.custom).web;
+    const published = svc.ports.filter((p) => p.access !== 'internal' && p.host !== '' && p.host != null && (p.protocol || 'tcp') === 'tcp');
+    const open = web === null ? null : web === undefined ? published[0] : published.find((p) => String(p.container) === String(web));
     return [
       { label: 'Open details', icon: PanelRight, onSelect: () => s.select(svc.id, 'overview') },
       { label: 'Logs', icon: ScrollText, onSelect: () => s.select(svc.id, 'logs') },
@@ -87,7 +77,7 @@ function useItems(menu, view, setView) {
   }
 
   return [
-    { label: 'Add service', icon: Plus, more: true, keep: true, onSelect: () => setView('add') },
+    { label: 'Add service…', icon: Plus, onSelect: () => s.openDialog({ type: 'add', point }) },
     { label: 'Add from an image on this machine…', icon: HardDrive, disabled: !connected, onSelect: () => s.openDialog({ type: 'images', point }) },
     { label: 'Import…', icon: FileDown, onSelect: () => s.openDialog({ type: 'import' }) },
     SEP,

@@ -359,3 +359,36 @@ test('a service made from a local image, and a duplicate, do not collide with wh
   assert.equal(copy.volumes[0].source, 'postgres-data-copy');
   assert.equal(original.volumes[0].source, 'postgres-data', 'the original is untouched');
 });
+
+test('every ready-made service has what it needs and none collides with another', async () => {
+  const { KINDS, GROUPS, avoidPortClashes, createService, detectKind } = await import('../shared/templates.js');
+  const stack = { ...starterStack(), services: [] };
+  for (const kind of Object.keys(KINDS)) {
+    assert.ok(GROUPS.includes(KINDS[kind].group), `${kind} is in a known group`);
+    assert.ok(KINDS[kind].hint, `${kind} has a one-line description`);
+    if (kind === 'custom') continue; // deliberately blank
+    const svc = avoidPortClashes(createService(kind, stack.services.map((s) => s.id)), stack.services);
+    stack.services.push(svc);
+    assert.ok(svc.ports.length, `${kind} publishes a port`);
+    assert.ok(svc.healthcheck || svc.probes.length, `${kind} has a health check or an outside check`);
+    // An image-based template must be recognised again when it is imported from Docker.
+    if (svc.source.type === 'image') assert.equal(detectKind(svc.source.image), kind, `${svc.source.image} is detected as ${kind}`);
+    // A page to open in the browser has to be one of the published ports.
+    const web = KINDS[kind].web;
+    if (typeof web === 'number') assert.ok(svc.ports.some((p) => String(p.container) === String(web)), `${kind} publishes its web port ${web}`);
+  }
+  const hosts = stack.services.flatMap((s) => s.ports.map((p) => String(p.host)));
+  assert.equal(new Set(hosts).size, hosts.length, 'no two services ask for the same host port');
+
+  const built = buildCompose(stack, { mode: 'local', externalizeSecrets: false });
+  assert.deepEqual(built.issues.filter((i) => i.level === 'error'), []);
+  const doc = YAML.parse(built.yaml);
+  assert.equal(Object.keys(doc.services).length, stack.services.length);
+  assert.deepEqual(doc.services.mysql.healthcheck.test, ['CMD-SHELL', 'mysqladmin ping -h 127.0.0.1 -uroot -p"$${MYSQL_ROOT_PASSWORD}" --silent']);
+  assert.equal(doc.services.nats.command, '-js -sd /data -m 8222');
+
+  // Lookalike images are not mistaken for the real thing.
+  assert.equal(detectKind('redis/redisinsight:2.60'), 'redisinsight');
+  assert.equal(detectKind('grafana/loki:3'), 'custom');
+  assert.equal(detectKind('mongo-express:1'), 'custom');
+});

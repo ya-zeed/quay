@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { autoLayout } from '../shared/compose.js';
 import { STATUS_TONE, matchContainers, statusOf, isUp } from '../shared/runtime.js';
-import { createService, duplicateService as copyOf, serviceFromImage, uniqueId } from '../shared/templates.js';
+import { avoidPortClashes, createService, duplicateService as copyOf, serviceFromImage, uniqueId } from '../shared/templates.js';
 import { api, setUnauthorizedHandler } from './api.js';
 
 let saveTimer = null;
@@ -291,8 +291,9 @@ export const useStore = create((set, get) => {
     },
 
     addService(kind, position) {
-      const taken = get().stack.services.map((s) => s.id);
-      const svc = createService(kind, taken);
+      const { services } = get().stack;
+      // A second database or web tool must not ask for a host port the first one already has.
+      const svc = avoidPortClashes(createService(kind, services.map((s) => s.id)), services);
       svc.position = position;
       mutate((stack) => { stack.services.push(svc); }, { selectedId: svc.id, tab: 'settings' });
       return svc.id;
