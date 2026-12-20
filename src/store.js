@@ -394,6 +394,8 @@ export const useStore = create((set, get) => {
       mutate((st) => {
         st.services.find((s) => s.id === consumer).dependsOn.push({ service: dependency, condition: 'auto' });
       });
+      const kind = byId.get(consumer)?.kind;
+      if (kind === 'nginx' || kind === 'proxy') notify(`Linked ${consumer} to ${dependency}. Open ${consumer}'s Settings to add a route for it: its ports are listed there.`);
     },
 
     disconnect: (consumer, dependency) => mutate((stack) => {

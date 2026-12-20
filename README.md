@@ -78,8 +78,8 @@ Windows). Set `DOCKER_HOST` to point it somewhere else.
 - **Search**: Ctrl/Cmd+K finds any service or action. Ctrl/Cmd+D duplicates the
   selected service with its own name, ports and volumes.
 - **Ready-made services**: Add service opens a searchable list, grouped by purpose:
-  NestJS, Angular, Node.js and PHP apps; PostgreSQL, MySQL, MariaDB, MongoDB and
-  Redis; MQTT, RabbitMQ and NATS; nginx and the HTTPS proxy; Adminer, pgAdmin, Redis
+  NestJS, Angular, Node.js and PHP apps; PostgreSQL, MySQL, MariaDB, MongoDB, MinIO
+  and Redis; MQTT, RabbitMQ and NATS; nginx and the HTTPS proxy; Adminer, pgAdmin, Redis
   Insight, Mailpit, Gotenberg and Meilisearch; Grafana and Prometheus; Keycloak,
   step-ca and NanoMDM. Each comes with its image, ports, volumes, variables and a
   health check, and a new one never takes a host port another card already uses.
@@ -92,7 +92,11 @@ Windows). Set `DOCKER_HOST` to point it somewhere else.
     memory and persistence, save a snapshot, delete every key.
   - MQTT: Quay writes the Mosquitto configuration. Choose whether a login is required,
     switch the WebSocket listener, and add users; each user is a secret variable, so
-    the same users exist on production.
+    the same users exist on production. **MQTTS**: turn on the encrypted listener on
+    8883 with a self-signed certificate Quay makes for the names you list, or paste a
+    certificate and key of your own (from step-ca, for example); keep or close the
+    unencrypted listener. The certificate travels as two variables, the key as a
+    secret. Connected services get an `mqtts://` address with the user and password.
   - Every database, cache and broker: **Connect a service** writes the address into
     another service as one URL or as separate host, port, user and password variables,
     and draws the link. Values are references, so a password changed later follows.
@@ -142,7 +146,10 @@ Windows). Set `DOCKER_HOST` to point it somewhere else.
   optionally a domain, to a service). Quay writes `nginx.conf`: WebSockets pass
   through, addresses with no route are served from `/usr/share/nginx/html`, and
   nginx keeps running and finds a service again after that service is recreated. It
-  listens on plain HTTP; put the HTTPS proxy in front for certificates.
+  listens on plain HTTP; put the HTTPS proxy in front for certificates. Services
+  linked to nginx on the canvas are listed with their ports, ready to add as routes,
+  and a route can name the port nginx listens on, to give a service a port of its
+  own (Quay publishes it).
 - **Export compose**: a production file (secrets moved to `.env`, local-only ports
   left out, registry images instead of builds, log rotation) or a local file. Docker
   Compose itself checks the result, and a list of checks shows what to fix first.

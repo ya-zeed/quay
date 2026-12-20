@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Copy, Dices, Eye, EyeOff, Link2, Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
+import { Copy, Dices, Download, Eye, EyeOff, Link2, Lock, Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
 import {
-  ADMIN_LOGINS, LOGINS, SAFE_PASSWORD, SAFE_PASSWORD_HINT, addObserveKeys, clearRedisPassword, collectorsOn, connectService, connectionFor, expand,
-  hasObserveKeys, manageMqtt, mqttManaged, mqttSettings, mqttUsers, redisHasPassword, removeMqttUser, sendTelemetryTo, setMqttUser, setRedisPassword, valueOf,
+  ADMIN_LOGINS, LOGINS, SAFE_PASSWORD, SAFE_PASSWORD_HINT, addObserveKeys, clearMqttTls, clearRedisPassword, collectorsOn, connectService, connectionFor, expand,
+  hasObserveKeys, manageMqtt, mqttCertificate, mqttManaged, mqttSettings, mqttUsers, redisHasPassword, removeMqttUser, sendTelemetryTo, setMqttPlain, setMqttTls,
+  setMqttUser, setRedisPassword, valueOf,
 } from '../../shared/manage.js';
 import { isUp, statusOf } from '../../shared/runtime.js';
 import { api } from '../api.js';
 import { useStore } from '../store.js';
-import { bytes, copyText, since } from '../format.js';
+import { bytes, copyText, download, since } from '../format.js';
 
 // Unambiguous characters only, all safe inside a URL and a start command.
 export function generatePassword(length = 24) {
@@ -355,6 +356,115 @@ function RedisAdmin({ svc, container, running }) {
   );
 }
 
+/** The broker's mqtts listener: its certificate, and whether the unencrypted listener stays. */
+function MqttEncryption({ svc }) {
+  const updateService = useStore((s) => s.updateService);
+  const notify = useStore((s) => s.notify);
+  const settings = mqttSettings(svc);
+  const pem = mqttCertificate(svc);
+  const [names, setNames] = useState(`${svc.id}, localhost, 127.0.0.1`);
+  const [own, setOwn] = useState(false);
+  const [cert, setCert] = useState('');
+  const [key, setKey] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [facts, setFacts] = useState(null);
+
+  // Read what the stored certificate is for, so the panel can say who it covers and when it ends.
+  useEffect(() => {
+    let alive = true;
+    setFacts(null);
+    if (settings.tls && pem) api.inspectCertificate(pem).then((f) => alive && setFacts(f)).catch(() => {});
+    return () => { alive = false; };
+  }, [settings.tls, pem]);
+
+  const apply = (certPem, keyPem, selfSigned, message) => {
+    updateService(svc.id, (s) => setMqttTls(s, certPem, keyPem, { selfSigned }));
+    setOwn(false);
+    setCert('');
+    setKey('');
+    notify(`${message} MQTTS listens on port 8883. Redeploy ${svc.id} to apply.`, 'ok');
+  };
+  const make = async () => {
+    setBusy(true);
+    try {
+      const made = await api.selfSigned(names.split(/[,\s]+/).filter(Boolean));
+      apply(made.cert, made.key, true, `Made a self-signed certificate for ${made.names.join(', ')}.`);
+    } catch (err) {
+      notify(err.message, 'bad');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const useOwn = async () => {
+    setBusy(true);
+    try {
+      const info = await api.inspectCertificate(cert, key);
+      apply(cert, key, info.selfSigned, `Using your certificate for ${info.names.join(', ') || 'the broker'}.`);
+    } catch (err) {
+      notify(err.message, 'bad');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section>
+      <h3>Encryption (MQTTS)</h3>
+      {settings.tls ? (
+        <>
+          <p className="muted">
+            <Lock size={13} className="inline-icon" />MQTTS is on, on port 8883.
+            {facts ? ` The certificate covers ${facts.names.join(', ') || 'no names'} and ends on ${facts.expires.slice(0, 10)} (${facts.daysLeft} days).${facts.selfSigned ? ' It is self-signed.' : ` Issued by ${facts.issuer || 'your authority'}.`}` : ''}
+          </p>
+          <label className="check">
+            <input type="checkbox" checked={settings.plain} onChange={(e) => updateService(svc.id, (s) => setMqttPlain(s, e.target.checked))} />
+            <span>Also keep the unencrypted listener on port 1883<small>{settings.plain ? 'On: older clients keep working, but traffic on 1883 is not encrypted.' : 'Off: every client must use mqtts on 8883.'}</small></span>
+          </label>
+          <div className="btn-row">
+            <button type="button" className="btn" onClick={() => download(`${svc.id}-mqtts.crt`, pem, 'application/x-pem-file')}><Download size={14} />Download the certificate</button>
+            <button type="button" className="btn" onClick={() => setOwn((v) => !v)}>Replace the certificate</button>
+            <button type="button" className="btn btn-danger-quiet" onClick={() => { updateService(svc.id, (s) => clearMqttTls(s)); notify(`MQTTS is off. Redeploy ${svc.id} to apply.`); }}>Turn MQTTS off</button>
+          </div>
+          {facts?.selfSigned ? (
+            <p className="field-hint">
+              Clients do not trust a self-signed certificate on their own. Give them the downloaded file as their CA certificate, and connect with one of the names it covers.
+            </p>
+          ) : null}
+        </>
+      ) : (
+        <>
+          <p className="muted">Off. Clients connect on port 1883 and everything, passwords included, travels unencrypted.</p>
+          <div className="admin-form">
+            <input className="input mono" value={names} onChange={(e) => setNames(e.target.value)} aria-label="Names the certificate covers" spellCheck={false} />
+            <button type="button" className="btn btn-primary" disabled={busy || !names.trim()} onClick={make}><Lock size={14} />Turn on with a self-signed certificate</button>
+          </div>
+          <p className="field-hint">
+            List every name or address clients use to reach the broker: the service name for other services, plus the server's domain or IP address for devices outside.
+            Or <button type="button" className="link-btn" onClick={() => setOwn((v) => !v)}>use a certificate of your own</button>, for example one issued by step-ca.
+          </p>
+        </>
+      )}
+      {own ? (
+        <div className="own-cert">
+          <label className="field">
+            <span className="field-label">Certificate (PEM, with any intermediate certificates after it)</span>
+            <textarea className="input mono" rows={5} value={cert} onChange={(e) => setCert(e.target.value)} placeholder="-----BEGIN CERTIFICATE-----" spellCheck={false} />
+          </label>
+          <label className="field">
+            <span className="field-label">Private key (PEM, without a passphrase)</span>
+            <textarea className="input mono" rows={5} value={key} onChange={(e) => setKey(e.target.value)} placeholder="-----BEGIN PRIVATE KEY-----" spellCheck={false} />
+          </label>
+          <div className="btn-row">
+            <button type="button" className="btn btn-primary" disabled={busy || !cert.trim() || !key.trim()} onClick={useOwn}>Use this certificate</button>
+            <button type="button" className="btn" onClick={() => setOwn(false)}>Cancel</button>
+          </div>
+        </div>
+      ) : null}
+      <p className="field-hint">The certificate and key are stored as two variables (the key as a secret), so they reach production through <span className="mono">.env</span> like the passwords.</p>
+    </section>
+  );
+}
+
 /** MQTT: who may connect, set on the canvas and written into the broker's configuration. */
 function MqttAdmin({ svc }) {
   const updateService = useStore((s) => s.updateService);
@@ -437,6 +547,7 @@ function MqttAdmin({ svc }) {
           {password && !SAFE_PASSWORD.test(password) ? SAFE_PASSWORD_HINT : 'Each user is a secret variable; the broker builds its password file from them when it starts, so the same users exist on production. Redeploy to apply a change.'}
         </p>
       </section>
+      <MqttEncryption svc={svc} />
     </>
   );
 }
@@ -453,6 +564,8 @@ function Connect({ svc, created }) {
   const [mode, setMode] = useState('url');
   const [name, setName] = useState('');
   const [who, setWho] = useState('main');
+  const [plain, setPlain] = useState(false);
+  const bothListeners = svc.kind === 'mqtt' && mqttSettings(svc).tls && mqttSettings(svc).plain;
   const logins = useMemo(() => {
     const list = [{ id: 'main', label: svc.kind === 'mqtt' ? 'No login' : 'The main login', login: undefined }];
     if (svc.kind === 'mqtt') for (const u of mqttUsers(svc)) list.push({ id: `mqtt:${u.name}`, label: u.name, login: { mqttUser: u.name } });
@@ -468,15 +581,16 @@ function Connect({ svc, created }) {
   useEffect(() => { if (created.length) setWho(`new:${created[created.length - 1].user}`); }, [created]);
 
   const login = logins.find((l) => l.id === who)?.login;
-  const conn = connectionFor(svc, login);
-  const fallback = mode === 'url' ? def.urlVar : def.prefix;
-  const preview = mode === 'url' ? [[(name || fallback).toUpperCase(), conn.url]] : conn.parts.map((p) => [`${(name || fallback).toUpperCase()}${p.suffix}`, p.value]);
-  const published = svc.ports.find((p) => p.access !== 'internal' && p.host !== '' && p.host != null && String(p.container) === String(conn.parts[1].value));
+  const conn = connectionFor(svc, login, { plain: bothListeners && plain });
+  const single = mode === 'url' && !conn.partsOnly;
+  const fallback = single ? def.urlVar : def.prefix;
+  const preview = single ? [[(name || fallback).toUpperCase(), conn.url]] : conn.parts.map((p) => [`${(name || fallback).toUpperCase()}${p.suffix}`, p.value]);
+  const published = svc.ports.find((p) => p.access !== 'internal' && p.host !== '' && p.host != null && String(p.container) === String(conn.port));
   const real = expand(stack, svc, conn.url);
 
   const add = () => {
     let set = [];
-    editStack((st) => { set = connectService(st, svc.id, target, { mode, name: name.trim() || undefined, login }); });
+    editStack((st) => { set = connectService(st, svc.id, target, { mode, name: name.trim() || undefined, login, plain: bothListeners && plain }); });
     notify(`Added ${set.join(', ')} to ${target} and linked it to ${svc.id}.`, 'ok');
   };
 
@@ -500,15 +614,26 @@ function Connect({ svc, created }) {
                 </select>
               </label>
             ) : null}
-            <div className="field">
-              <span className="field-label">As</span>
-              <div className="segmented segmented-sm" role="radiogroup" aria-label="How the address is written">
-                <button type="button" role="radio" aria-checked={mode === 'url'} className={mode === 'url' ? 'is-on' : ''} onClick={() => { setMode('url'); setName(''); }}>One address</button>
-                <button type="button" role="radio" aria-checked={mode === 'parts'} className={mode === 'parts' ? 'is-on' : ''} onClick={() => { setMode('parts'); setName(''); }}>Separate variables</button>
+            {bothListeners ? (
+              <label className="field">
+                <span className="field-label">Over</span>
+                <select className="input" value={plain ? 'plain' : 'tls'} onChange={(e) => setPlain(e.target.value === 'plain')}>
+                  <option value="tls">MQTTS, encrypted (port 8883)</option>
+                  <option value="plain">MQTT, not encrypted (port 1883)</option>
+                </select>
+              </label>
+            ) : null}
+            {conn.partsOnly ? null : (
+              <div className="field">
+                <span className="field-label">As</span>
+                <div className="segmented segmented-sm" role="radiogroup" aria-label="How the address is written">
+                  <button type="button" role="radio" aria-checked={mode === 'url'} className={mode === 'url' ? 'is-on' : ''} onClick={() => { setMode('url'); setName(''); }}>One address</button>
+                  <button type="button" role="radio" aria-checked={mode === 'parts'} className={mode === 'parts' ? 'is-on' : ''} onClick={() => { setMode('parts'); setName(''); }}>Separate variables</button>
+                </div>
               </div>
-            </div>
+            )}
             <label className="field">
-              <span className="field-label">{mode === 'url' ? 'Variable name' : 'Names start with'}</span>
+              <span className="field-label">{single ? 'Variable name' : 'Names start with'}</span>
               <input className="input mono" value={name} onChange={(e) => setName(e.target.value)} placeholder={fallback} spellCheck={false} autoComplete="off" />
             </label>
           </div>
@@ -518,14 +643,14 @@ function Connect({ svc, created }) {
           <button type="button" className="btn btn-primary" disabled={!target} onClick={add}><Link2 size={14} />Add to {target || 'a service'}</button>
           <p className="field-hint">
             Values written as <span className="mono">{'${{'}{svc.id}.NAME{'}}'}</span> follow this service: change the password here and every connected service gets the new one at the next deploy.
-            {mode === 'url' ? ' If a password contains characters such as @ or /, use separate variables instead.' : ''}
+            {single ? ' If a password contains characters such as @ or /, use separate variables instead.' : ''}
           </p>
         </section>
       ) : null}
       <section>
         <h3>Addresses</h3>
         <Secret label="From another service" value={real} secret={conn.hasSecret} />
-        {published ? <Secret label="From this machine" value={real.replace(`${svc.id}:${conn.parts[1].value}`, `localhost:${published.host}`)} secret={conn.hasSecret} /> : <p className="muted">Not published on this machine. Give it a host port under Settings to connect from outside Docker.</p>}
+        {published ? <Secret label="From this machine" value={real.replace(`${svc.id}:${conn.port}`, `localhost:${published.host}`)} secret={conn.hasSecret} /> : <p className="muted">Not published on this machine. Give it a host port under Settings to connect from outside Docker.</p>}
       </section>
     </>
   );

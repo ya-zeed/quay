@@ -28,6 +28,7 @@ import {
   listImages,
 } from './docker.js';
 import { manageAct, manageInfo } from './manage.js';
+import { describeCertificate, selfSignedCertificate } from './tls.js';
 import { metricsFor, startMetrics } from './metrics.js';
 import { runProbe } from './probes.js';
 import { attachTerminal } from './terminal.js';
@@ -231,6 +232,14 @@ app.get('/api/checks', wrap(async (_req, res) => {
 app.get('/api/containers/:id/metrics', (req, res) => {
   res.json({ points: metricsFor(req.params.id) });
 });
+
+// Certificates for services Quay configures for TLS.
+app.post('/api/tls/self-signed', wrap(async (req, res) => {
+  res.json(await selfSignedCertificate(req.body?.names, req.body?.days));
+}));
+app.post('/api/tls/inspect', wrap(async (req, res) => {
+  res.json(describeCertificate(req.body?.cert, req.body?.key));
+}));
 
 // Databases, users and passwords inside a running PostgreSQL, MySQL, MariaDB or Redis.
 app.get('/api/containers/:id/manage/:kind', wrap(async (req, res) => {

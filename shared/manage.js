@@ -35,6 +35,8 @@ export const LOGINS = {
   mysql: { user: 'MYSQL_USER', password: 'MYSQL_PASSWORD', database: 'MYSQL_DATABASE', root: 'MYSQL_ROOT_PASSWORD', scheme: 'mysql', port: 3306, urlVar: 'DATABASE_URL', prefix: 'DB_' },
   mariadb: { user: 'MARIADB_USER', password: 'MARIADB_PASSWORD', database: 'MARIADB_DATABASE', root: 'MARIADB_ROOT_PASSWORD', scheme: 'mysql', port: 3306, urlVar: 'DATABASE_URL', prefix: 'DB_' },
   mongo: { user: 'MONGO_INITDB_ROOT_USERNAME', password: 'MONGO_INITDB_ROOT_PASSWORD', scheme: 'mongodb', port: 27017, urlVar: 'MONGO_URL', prefix: 'MONGO_', suffix: '/?authSource=admin' },
+  // S3 clients take an endpoint and two keys, never one URL with the login inside.
+  minio: { user: 'MINIO_ROOT_USER', password: 'MINIO_ROOT_PASSWORD', scheme: 'http', port: 9000, urlVar: 'S3_ENDPOINT', prefix: 'S3_', s3: true },
   redis: { password: 'REDIS_PASSWORD', scheme: 'redis', port: 6379, urlVar: 'REDIS_URL', prefix: 'REDIS_' },
   mqtt: { scheme: 'mqtt', port: 1883, urlVar: 'MQTT_URL', prefix: 'MQTT_' },
   rabbitmq: { user: 'RABBITMQ_DEFAULT_USER', password: 'RABBITMQ_DEFAULT_PASS', scheme: 'amqp', port: 5672, urlVar: 'AMQP_URL', prefix: 'RABBITMQ_' },
@@ -119,7 +121,70 @@ export const mqttManaged = (svc) => svc.volumes.some((v) => v.generated === 'mos
 /** The broker's users. Each one is a secret variable named MQTT_USER_<name>, holding the password. */
 export const mqttUsers = (svc) => svc.env.filter((e) => /^MQTT_USER_[A-Za-z0-9_]+$/.test(e.key)).map((e) => ({ name: e.key.slice('MQTT_USER_'.length), password: e.value }));
 
-export const mqttSettings = (svc) => ({ anonymous: svc.mqtt?.anonymous !== false, websockets: svc.mqtt?.websockets !== false && svc.ports.some((p) => String(p.container) === '9001') });
+export const mqttSettings = (svc) => ({
+  anonymous: svc.mqtt?.anonymous !== false,
+  websockets: svc.mqtt?.websockets !== false && svc.ports.some((p) => String(p.container) === '9001'),
+  tls: Boolean(svc.mqtt?.tls),
+  // The unencrypted listener stays unless it was switched off, and it cannot be the only one missing.
+  plain: svc.mqtt?.plain !== false || !svc.mqtt?.tls,
+  selfSigned: Boolean(svc.mqtt?.selfSigned),
+});
+
+const toBase64 = (text) => btoa(String(text).replace(/\r\n/g, '\n').trim() + '\n');
+export const fromBase64 = (value) => {
+  try {
+    return atob(value || '');
+  } catch {
+    return '';
+  }
+};
+
+/** Keeps the broker's published ports, outside checks and health check in step with its listeners. */
+function syncMqttListeners(svc) {
+  const { tls, plain } = mqttSettings(svc);
+  const want = (container, on, probe) => {
+    const has = svc.ports.some((p) => String(p.container) === container);
+    if (on && !has) {
+      const taken = svc.ports.map((p) => String(p.host));
+      let host = Number(container);
+      while (taken.includes(String(host))) host += 1;
+      svc.ports.push({ host: String(host), container, access: 'public', protocol: 'tcp', hostIp: '' });
+    }
+    if (!on) svc.ports = svc.ports.filter((p) => String(p.container) !== container);
+    svc.probes = (svc.probes || []).filter((p) => String(p.port) !== container);
+    if (on) svc.probes.push(probe);
+  };
+  want('1883', plain, { type: 'tcp', port: '1883', path: '' });
+  // A TLS check also reads the certificate, so Quay warns before it expires.
+  want('8883', tls, { type: 'tls', port: '8883', path: '' });
+  if (svc.healthcheck && /^nc -z 127\.0\.0\.1 \d+/.test(String(svc.healthcheck.test))) {
+    svc.healthcheck.test = `nc -z 127.0.0.1 ${plain ? 1883 : 8883} || exit 1`;
+  }
+}
+
+/** Turns on the mqtts listener with the given certificate and key (PEM text). */
+export function setMqttTls(svc, certPem, keyPem, { selfSigned = false } = {}) {
+  manageMqtt(svc);
+  upsert(svc, 'MQTT_TLS_CERT', toBase64(certPem), false);
+  upsert(svc, 'MQTT_TLS_KEY', toBase64(keyPem), true);
+  svc.mqtt = { ...svc.mqtt, tls: true, selfSigned };
+  syncMqttListeners(svc);
+}
+
+/** Turns the mqtts listener off again and forgets its certificate. */
+export function clearMqttTls(svc) {
+  svc.env = svc.env.filter((e) => e.key !== 'MQTT_TLS_CERT' && e.key !== 'MQTT_TLS_KEY');
+  svc.mqtt = { ...svc.mqtt, tls: false, plain: true, selfSigned: false };
+  syncMqttListeners(svc);
+}
+
+/** Keeps or removes the unencrypted listener on 1883. It can only go while mqtts is on. */
+export function setMqttPlain(svc, on) {
+  svc.mqtt = { ...svc.mqtt, plain: Boolean(on) || !svc.mqtt?.tls };
+  syncMqttListeners(svc);
+}
+
+export const mqttCertificate = (svc) => fromBase64(svc.env.find((e) => e.key === 'MQTT_TLS_CERT')?.value);
 
 /** Hands the broker's configuration to Quay: it writes mosquitto.conf and the start script. */
 export function manageMqtt(svc) {
@@ -158,10 +223,13 @@ const enc = (v) => encodeURIComponent(v);
  *   { mqttUser }          one of the broker's users
  * Returns { url, parts: [{ suffix, value, secret }] }, or null when the kind is not known.
  */
-export function connectionFor(svc, login) {
-  const def = LOGINS[svc.kind];
-  if (!def) return null;
-  const port = servicePort(svc, def.port);
+export function connectionFor(svc, login, { plain = false } = {}) {
+  const base = LOGINS[svc.kind];
+  if (!base) return null;
+  // A broker with mqtts on hands out the encrypted address unless asked for the plain one.
+  const encrypted = svc.kind === 'mqtt' && mqttSettings(svc).tls && !(plain && mqttSettings(svc).plain);
+  const def = encrypted ? { ...base, scheme: 'mqtts', port: 8883 } : base;
+  const port = encrypted ? '8883' : svc.kind === 'mqtt' ? '1883' : servicePort(svc, def.port);
   const ref = (key) => `\${{${svc.id}.${key}}}`;
   const has = (key) => Boolean(key) && svc.env.some((e) => e.key === key);
   let user = '';
@@ -179,6 +247,20 @@ export function connectionFor(svc, login) {
     if (has(def.password) && (svc.kind !== 'redis' || redisHasPassword(svc))) password = ref(def.password);
     if (has(def.database)) database = ref(def.database);
   }
+  if (def.s3) {
+    const endpoint = `http://${svc.id}:${port}`;
+    return {
+      url: endpoint,
+      parts: [
+        { suffix: 'ENDPOINT', value: endpoint, secret: false },
+        { suffix: 'ACCESS_KEY', value: user, secret: false },
+        { suffix: 'SECRET_KEY', value: password, secret: true },
+      ],
+      hasSecret: false,
+      partsOnly: true,
+      port,
+    };
+  }
   // References are left as they are; literal values are escaped for the URL.
   const inUrl = (v) => (v.startsWith('${{') ? v : enc(v));
   const auth = user || password ? `${user ? inUrl(user) : ''}${password ? `:${inUrl(password)}` : ''}@` : '';
@@ -191,22 +273,22 @@ export function connectionFor(svc, login) {
   if (user) parts.push({ suffix: svc.kind === 'mqtt' ? 'USERNAME' : 'USER', value: user, secret: false });
   if (password) parts.push({ suffix: 'PASSWORD', value: password, secret: true });
   if (database) parts.push({ suffix: 'NAME', value: database, secret: false });
-  return { url, parts, hasSecret: Boolean(password) };
+  return { url, parts, hasSecret: Boolean(password), port };
 }
 
 /**
  * Gives `targetId` what it needs to reach `sourceId`: one URL variable, or separate host,
  * port, user and password variables, plus the dependency line. Returns the variable names.
  */
-export function connectService(stack, sourceId, targetId, { mode = 'url', name, login } = {}) {
+export function connectService(stack, sourceId, targetId, { mode = 'url', name, login, plain = false } = {}) {
   const source = stack.services.find((s) => s.id === sourceId);
   const target = stack.services.find((s) => s.id === targetId);
   if (!source || !target || source === target) return [];
-  const conn = connectionFor(source, login);
+  const conn = connectionFor(source, login, { plain });
   if (!conn) return [];
   const def = LOGINS[source.kind];
   const set = [];
-  if (mode === 'parts') {
+  if (mode === 'parts' || conn.partsOnly) {
     const prefix = (name || def.prefix).toUpperCase().replace(/[^A-Z0-9_]/g, '_');
     for (const part of conn.parts) {
       upsert(target, `${prefix}${part.suffix}`, part.value, part.secret);

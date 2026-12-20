@@ -1,5 +1,5 @@
 import {
-  siAdminer, siAngular, siCaddy, siClickhouse, siDocker, siGrafana, siKeycloak, siLaravel, siMariadb, siMeilisearch, siMongodb, siMqtt, siMysql, siNatsdotio, siNestjs,
+  siAdminer, siAngular, siCaddy, siClickhouse, siDocker, siMinio, siGrafana, siKeycloak, siLaravel, siMariadb, siMeilisearch, siMongodb, siMqtt, siMysql, siNatsdotio, siNestjs,
   siNginx, siNodedotjs, siOpentelemetry, siPostgresql, siPrometheus, siRabbitmq, siRedis,
 } from 'simple-icons';
 import { Activity, FileText, Mail, ShieldCheck, Smartphone } from 'lucide-react';
@@ -8,7 +8,7 @@ import { KINDS } from '../../shared/templates.js';
 const BRAND = {
   nestjs: siNestjs, angular: siAngular, node: siNodedotjs, php: siLaravel, postgres: siPostgresql, mysql: siMysql, mariadb: siMariadb, mongo: siMongodb,
   redis: siRedis, mqtt: siMqtt, rabbitmq: siRabbitmq, nats: siNatsdotio, proxy: siCaddy, nginx: siNginx, adminer: siAdminer, pgadmin: siPostgresql,
-  redisinsight: siRedis, clickhouse: siClickhouse, otelcol: siOpentelemetry, meilisearch: siMeilisearch, grafana: siGrafana, prometheus: siPrometheus, keycloak: siKeycloak, custom: siDocker,
+  minio: siMinio, redisinsight: siRedis, clickhouse: siClickhouse, otelcol: siOpentelemetry, meilisearch: siMeilisearch, grafana: siGrafana, prometheus: siPrometheus, keycloak: siKeycloak, custom: siDocker,
 };
 const LUCIDE = { 'step-ca': ShieldCheck, nanomdm: Smartphone, mailpit: Mail, gotenberg: FileText, signoz: Activity };
 

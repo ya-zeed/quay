@@ -7,8 +7,9 @@ COPY . .
 RUN npm run build && npm prune --omit=dev
 
 FROM node:22-alpine
-# The docker CLI and compose plugin are used for Deploy and for checking exported files.
-RUN apk add --no-cache docker-cli docker-cli-compose
+# The docker CLI and compose plugin are used for Deploy and for checking exported files;
+# openssl makes self-signed certificates for the MQTT broker.
+RUN apk add --no-cache docker-cli docker-cli-compose openssl
 WORKDIR /app
 ENV NODE_ENV=production \
     QUAY_HOST=0.0.0.0 \

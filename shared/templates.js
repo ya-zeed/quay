@@ -14,6 +14,7 @@ export const KINDS = {
   mysql: { label: 'MySQL', group: 'Databases', hint: 'Relational database', color: '#5BA3D0', web: null, match: /(^|[\/\s])(mysql|mysql-server|percona)(:|\s|$)/i },
   mariadb: { label: 'MariaDB', group: 'Databases', hint: 'MySQL-compatible database', color: '#D9A066', web: null, match: /mariadb/i },
   mongo: { label: 'MongoDB', group: 'Databases', hint: 'Document database', color: '#4DB33D', web: null, match: /(^|[\/\s])(mongo|mongodb|mongodb-community-server)(:|\s|$)/i },
+  minio: { label: 'MinIO', group: 'Databases', hint: 'S3-compatible file storage', color: '#E2526E', web: 9001, match: /(^|[\/\s])minio(:|\s|$)/i },
   redis: { label: 'Redis', group: 'Databases', hint: 'Cache and key-value store', color: '#FF5A4F', web: null, match: /redis|valkey|dragonfly/i },
   mqtt: { label: 'MQTT broker', group: 'Messaging', hint: 'Mosquitto, for devices', color: '#B46BD6', web: null, match: /mosquitto|emqx|mqtt|vernemq|hivemq/i },
   rabbitmq: { label: 'RabbitMQ', group: 'Messaging', hint: 'Message queue', color: '#FF7A1A', web: 15672, match: /rabbitmq/i },
@@ -39,7 +40,7 @@ export const KINDS = {
 
 // Checked in this order, so "redis-insight" is not taken for Redis and "pgadmin" not for PostgreSQL.
 const DETECT_ORDER = [
-  'otelcol', 'signoz', 'clickhouse', 'redisinsight', 'pgadmin', 'adminer', 'mailpit', 'gotenberg', 'meilisearch', 'grafana', 'prometheus', 'keycloak', 'rabbitmq', 'nats',
+  'otelcol', 'signoz', 'clickhouse', 'minio', 'redisinsight', 'pgadmin', 'adminer', 'mailpit', 'gotenberg', 'meilisearch', 'grafana', 'prometheus', 'keycloak', 'rabbitmq', 'nats',
   'mariadb', 'mysql', 'mongo', 'postgres', 'redis', 'mqtt', 'step-ca', 'nanomdm', 'proxy', 'nginx',
 ];
 
@@ -209,6 +210,18 @@ const TEMPLATES = {
     ports: [port(27017, 27017, 'dev')],
     volumes: [vol('mongo-data', '/data/db')],
     healthcheck: hc(`mongosh --quiet --eval "db.adminCommand('ping').ok" | grep -q 1`, '10s', '5s', 10, '20s'),
+  }),
+  minio: () => ({
+    // MinIO no longer publishes its own image; this is the open-source server built by Chainguard,
+    // who offer only the "latest" tag for free.
+    source: { type: 'image', image: 'cgr.dev/chainguard/minio:latest', context: '', dockerfile: '', target: '' },
+    // The S3 API is on 9000 and the web console on 9001.
+    command: 'server /data --console-address :9001',
+    // MinIO refuses a root password shorter than 8 characters.
+    env: [env('MINIO_ROOT_USER', 'minio'), env('MINIO_ROOT_PASSWORD', 'change-me-please', true)],
+    ports: [port(9000, 9000, 'dev'), port(9001, 9001, 'dev')],
+    volumes: [vol('minio-data', '/data')],
+    probes: [probe('http', 9000, '/minio/health/live')],
   }),
   rabbitmq: () => ({
     source: { type: 'image', image: 'rabbitmq:3.13-management-alpine', context: '', dockerfile: '', target: '' },

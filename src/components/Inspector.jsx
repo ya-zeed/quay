@@ -386,12 +386,76 @@ function Routes({ svc }) {
   const others = stack.services.filter((s) => s.id !== svc.id);
   const defaultPort = (id) => String(stack.services.find((s) => s.id === id)?.ports[0]?.container || '');
   const nginx = svc.kind === 'nginx';
+  const portsOf = (id) => [...new Set((stack.services.find((s) => s.id === id)?.ports || []).map((p) => String(p.container)).filter(Boolean))];
+  const routes = svc.routes || [];
+  // Services this one is linked to on the canvas that no route sends anything to yet.
+  const waiting = svc.dependsOn.map((d) => stack.services.find((s) => s.id === d.service)).filter((s) => s && !routes.some((r) => r.service === s.id));
+  const [picks, setPicks] = useState({});
+  const pick = (id) => ({ port: portsOf(id)[0] || '', path: routes.some((r) => !r.host && (!r.path || r.path === '/')) || waiting[0]?.id !== id ? `/${id}` : '', listen: '80', ...(picks[id] || {}) });
+  const setPick = (id, change) => setPicks((all) => ({ ...all, [id]: { ...pick(id), ...change } }));
+  // A port nginx listens on has to be published too, or nothing outside can reach it.
+  const publish = (s, listen) => {
+    if (!/^\d{1,5}$/.test(listen) || s.ports.some((p) => String(p.container) === listen)) return;
+    const taken = stack.services.flatMap((x) => x.ports.map((p) => String(p.host)));
+    let host = Number(listen) < 1024 ? Number(listen) + 8000 : Number(listen);
+    while (taken.includes(String(host))) host += 1;
+    s.ports.push({ host: String(host), container: listen, protocol: 'tcp', hostIp: '', access: 'public' });
+  };
+  const addRoute = (id) => {
+    const p = pick(id);
+    update((s) => {
+      s.routes = [...(s.routes || []), { host: '', path: p.path.trim(), service: id, port: String(p.port).trim(), ...(nginx && p.listen !== '80' ? { listen: p.listen } : {}) }];
+      if (nginx) publish(s, p.listen);
+    });
+  };
 
   return (
     <section>
       <h3>Routes</h3>
-      {(svc.routes || []).map((r, i) => (
-        <div className="route-row" key={i}>
+      {waiting.length ? (
+        <div className="linked">
+          <p className="muted">Linked on the canvas, with no route yet:</p>
+          {waiting.map((s) => {
+            const p = pick(s.id);
+            const ports = portsOf(s.id);
+            return (
+              <div className={`linked-row${nginx ? '' : ' linked-row-proxy'}`} key={s.id}>
+                <span className="mono linked-name" title={s.id}>{s.id}</span>
+                {ports.length > 1 ? (
+                  <select className="input" aria-label={`Port on ${s.id}`} value={p.port} onChange={(e) => setPick(s.id, { port: e.target.value })}>
+                    {ports.map((port) => <option key={port} value={port}>port {port}</option>)}
+                  </select>
+                ) : (
+                  <input className="input mono" aria-label={`Port on ${s.id}`} value={p.port} placeholder="port" inputMode="numeric" onChange={(e) => setPick(s.id, { port: e.target.value })} />
+                )}
+                {nginx ? (
+                  <>
+                    <input className="input mono" aria-label={`Path sent to ${s.id}`} value={p.path} placeholder="/ (everything)" onChange={(e) => setPick(s.id, { path: e.target.value })} />
+                    <input className="input mono" aria-label="Port nginx listens on" title="The port nginx listens on for this route" value={p.listen} inputMode="numeric" onChange={(e) => setPick(s.id, { listen: e.target.value.trim() })} />
+                    <button type="button" className="btn" disabled={!String(p.port).trim()} onClick={() => addRoute(s.id)}><Plus size={14} />Add route</button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => update((x) => { x.routes = [...(x.routes || []), { host: '', path: '', service: s.id, port: String(p.port).trim() }]; })}
+                  >
+                    <Plus size={14} />Add route
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          {nginx ? <p className="field-hint">Columns: the service's port, the path that goes to it, and the port nginx listens on.</p> : <p className="field-hint">Adds a row below; give it the domain.</p>}
+        </div>
+      ) : null}
+      {routes.length ? (
+        <div className={`route-row route-head${nginx ? ' route-row-nginx' : ''}`} aria-hidden="true">
+          <span>Domain</span><span>Path</span><span>Service</span><span>Its port</span>{nginx ? <span>nginx port</span> : null}<span />
+        </div>
+      ) : null}
+      {routes.map((r, i) => (
+        <div className={`route-row${nginx ? ' route-row-nginx' : ''}`} key={i}>
           <Commit mono value={r.host} placeholder={nginx ? 'any domain' : 'app.example.com'} aria-label="Domain" onCommit={(v) => update((s) => { s.routes[i].host = v.trim().toLowerCase(); })} />
           <Commit mono value={r.path} placeholder="/ (everything)" aria-label="Path prefix" onCommit={(v) => update((s) => { s.routes[i].path = v.trim(); })} />
           <select
@@ -408,14 +472,32 @@ function Routes({ svc }) {
             <option value="">Choose a service</option>
             {others.map((o) => <option key={o.id} value={o.id}>{o.id}</option>)}
           </select>
-          <Commit mono value={r.port} placeholder="port" aria-label="Port on that service" inputMode="numeric" onCommit={(v) => update((s) => { s.routes[i].port = v.trim(); })} />
+          <Commit mono value={r.port} placeholder="port" aria-label="Port on that service" inputMode="numeric" list={`ports-${svc.id}-${i}`} onCommit={(v) => update((s) => { s.routes[i].port = v.trim(); })} />
+          <datalist id={`ports-${svc.id}-${i}`}>{portsOf(r.service).map((port) => <option key={port} value={port} />)}</datalist>
+          {nginx ? (
+            <Commit
+              mono
+              value={r.listen || '80'}
+              placeholder="80"
+              aria-label="Port nginx listens on"
+              title="The port nginx listens on for this route"
+              inputMode="numeric"
+              onCommit={(v) => update((s) => {
+                const listen = v.trim() || '80';
+                if (listen === '80') delete s.routes[i].listen;
+                else s.routes[i].listen = listen;
+                publish(s, listen);
+              })}
+            />
+          ) : null}
           <button type="button" className="icon-btn" title="Remove route" onClick={() => update((s) => { s.routes.splice(i, 1); })}><Trash2 size={14} /></button>
         </div>
       ))}
       <button type="button" className="btn" onClick={() => update((s) => { s.routes = [...(s.routes || []), { host: '', path: '', service: '', port: '' }]; })}><Plus size={14} />Add route</button>
       {nginx ? (
         <p className="field-hint">
-          Each route sends a path such as <span className="mono">/api</span> to a service; leave the path empty to send everything. The domain is optional. Addresses with no
+          Each route sends a path such as <span className="mono">/api</span> to a service; leave the path empty to send everything. The domain is optional. To give a service
+          a port of its own instead of a path, set the nginx port (8080, for example): Quay makes nginx listen on it and publishes it. Addresses with no
           route are served from the files in <span className="mono">/usr/share/nginx/html</span>, so mount your built site there under Storage. WebSockets pass through. Quay
           writes <span className="mono">nginx.conf</span> for you; it listens on plain HTTP, so for HTTPS put the HTTPS proxy in front. To use your own configuration instead,
           replace the generated file under Storage with your own.
