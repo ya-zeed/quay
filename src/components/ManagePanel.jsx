@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Copy, Dices, Download, Eye, EyeOff, Link2, Lock, Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
 import {
   ADMIN_LOGINS, LOGINS, SAFE_PASSWORD, SAFE_PASSWORD_HINT, addObserveKeys, clearMqttTls, clearRedisPassword, collectorsOn, connectService, connectionFor, expand,
-  hasObserveKeys, manageMqtt, mqttCertificate, mqttManaged, mqttSettings, mqttUsers, fixNanoStorage, nanoCa, nanoCaPath, nanoStorageClash, pemCertificates, redisHasPassword, removeMqttUser, sendTelemetryTo,
+  hasObserveKeys, manageMqtt, mqttCertificate, mqttManaged, mqttSettings, mqttUsers, fixNanoStorage, nanoCa, nanoDsnFor, nanoDsnValue, nanoCaPath, nanoStorageClash, pemCertificates, redisHasPassword, removeMqttUser, sendTelemetryTo,
   setMqttPlain, setMqttTls, setMqttUser, setNanoCa, setRedisPassword, valueOf,
 } from '../../shared/manage.js';
 import { isUp, statusOf } from '../../shared/runtime.js';
@@ -698,7 +698,11 @@ function Connect({ svc, created }) {
   const conn = connectionFor(svc, login, { plain: bothListeners && plain });
   const single = mode === 'url' && !conn.partsOnly;
   const fallback = single ? def.urlVar : def.prefix;
-  const preview = single ? [[(name || fallback).toUpperCase(), conn.url]] : conn.parts.map((p) => [`${(name || fallback).toUpperCase()}${p.suffix}`, p.value]);
+  // NanoMDM reads its database address from its start command, so it gets its own variable.
+  const nanoKey = nanoDsnFor(svc, stack.services.find((s) => s.id === target));
+  const preview = nanoKey
+    ? [[nanoKey, nanoDsnValue(conn.url)]]
+    : single ? [[(name || fallback).toUpperCase(), conn.url]] : conn.parts.map((p) => [`${(name || fallback).toUpperCase()}${p.suffix}`, p.value]);
   const published = svc.ports.find((p) => p.access !== 'internal' && p.host !== '' && p.host != null && String(p.container) === String(conn.port));
   const real = expand(stack, svc, conn.url);
 
@@ -737,7 +741,7 @@ function Connect({ svc, created }) {
                 </select>
               </label>
             ) : null}
-            {conn.partsOnly ? null : (
+            {conn.partsOnly || nanoKey ? null : (
               <div className="field">
                 <span className="field-label">As</span>
                 <div className="segmented segmented-sm" role="radiogroup" aria-label="How the address is written">
@@ -746,14 +750,22 @@ function Connect({ svc, created }) {
                 </div>
               </div>
             )}
-            <label className="field">
-              <span className="field-label">{single ? 'Variable name' : 'Names start with'}</span>
-              <input className="input mono" value={name} onChange={(e) => setName(e.target.value)} placeholder={fallback} spellCheck={false} autoComplete="off" />
-            </label>
+            {nanoKey ? null : (
+              <label className="field">
+                <span className="field-label">{single ? 'Variable name' : 'Names start with'}</span>
+                <input className="input mono" value={name} onChange={(e) => setName(e.target.value)} placeholder={fallback} spellCheck={false} autoComplete="off" />
+              </label>
+            )}
           </div>
           <dl className="connect-preview">
             {preview.map(([key, value]) => (<div key={key}><dt className="mono">{key}</dt><dd className="mono">{value.replace(/(:\/\/[^:@/]*:)(?!\$\{\{)[^@]+@/, '$1••••••@')}</dd></div>))}
           </dl>
+          {nanoKey ? (
+            <p className="field-hint">
+              NanoMDM takes its database address from its start command. Quay writes it to <span className="mono">{nanoKey}</span>, points <span className="mono">-storage-dsn</span> at it,
+              and adds <span className="mono">sslmode=disable</span> because this PostgreSQL does not use TLS inside the stack. The user must exist in the running database: create it under Databases and users above.
+            </p>
+          ) : null}
           <button type="button" className="btn btn-primary" disabled={!target} onClick={add}><Link2 size={14} />Add to {target || 'a service'}</button>
           <p className="field-hint">
             Values written as <span className="mono">{'${{'}{svc.id}.NAME{'}}'}</span> follow this service: change the password here and every connected service gets the new one at the next deploy.

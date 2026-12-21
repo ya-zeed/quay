@@ -280,6 +280,34 @@ export function connectionFor(svc, login, { plain = false } = {}) {
  * Gives `targetId` what it needs to reach `sourceId`: one URL variable, or separate host,
  * port, user and password variables, plus the dependency line. Returns the variable names.
  */
+const NANO_DSN_FLAG = /(^|\s)-(?:storage-)?dsn[= ]+(\S+)/;
+const NANO_RESERVED = ['NANOMDM_STORAGE', 'NANOMDM_STORAGE_DSN', 'NANOMDM_STORAGE_OPTIONS'];
+
+/**
+ * NanoMDM takes its database address from the -storage-dsn flag of its start command, not
+ * from DATABASE_URL. For a PostgreSQL source and a NanoMDM target this is the variable that
+ * flag reads, or the one Quay will make; null for any other pair.
+ */
+export function nanoDsnFor(source, target) {
+  if (!source || !target || target.kind !== 'nanomdm' || source.kind !== 'postgres') return null;
+  const m = NANO_DSN_FLAG.exec(target.command || '');
+  const ref = m ? /^\$\{\{\s*([A-Za-z0-9_]+)\s*\}\}$/.exec(m[2]) : null;
+  // A name NanoMDM reads on its own would hand it the address twice.
+  return ref && !NANO_RESERVED.includes(ref[1]) ? ref[1] : 'MDM_STORAGE_DSN';
+}
+
+/** The address as NanoMDM's PostgreSQL driver wants it: it insists on TLS unless told otherwise. */
+export const nanoDsnValue = (url) => `${url}${url.includes('?') ? '&' : '?'}sslmode=disable`;
+
+function connectNano(source, target, conn, key) {
+  for (const reserved of NANO_RESERVED.slice(1, 2)) target.env = target.env.filter((e) => e.key !== reserved || reserved === key);
+  upsert(target, key, nanoDsnValue(conn.url), true);
+  const flag = `-storage-dsn \${{${key}}}`;
+  const command = target.command || '';
+  if (NANO_DSN_FLAG.test(command)) target.command = command.replace(NANO_DSN_FLAG, (_all, lead) => `${lead}${flag}`);
+  else target.command = `${command}${/(^|\s)-storage[= ]/.test(command) ? '' : ' -storage pgsql'} ${flag}`.trim();
+}
+
 export function connectService(stack, sourceId, targetId, { mode = 'url', name, login, plain = false } = {}) {
   const source = stack.services.find((s) => s.id === sourceId);
   const target = stack.services.find((s) => s.id === targetId);
@@ -288,7 +316,11 @@ export function connectService(stack, sourceId, targetId, { mode = 'url', name, 
   if (!conn) return [];
   const def = LOGINS[source.kind];
   const set = [];
-  if (mode === 'parts' || conn.partsOnly) {
+  const nanoKey = nanoDsnFor(source, target);
+  if (nanoKey) {
+    connectNano(source, target, conn, nanoKey);
+    set.push(nanoKey);
+  } else if (mode === 'parts' || conn.partsOnly) {
     const prefix = (name || def.prefix).toUpperCase().replace(/[^A-Z0-9_]/g, '_');
     for (const part of conn.parts) {
       upsert(target, `${prefix}${part.suffix}`, part.value, part.secret);

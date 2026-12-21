@@ -237,3 +237,48 @@ test('a NanoMDM variable that doubles a storage flag is found and renamed', asyn
   assert.equal(doc.services[old.id].environment.NANOMDM_STORAGE_DSN, undefined);
   assert.deepEqual(fixNanoStorage(stack, old.id), []);
 });
+
+test('connecting PostgreSQL to NanoMDM fills the address its start command reads', async () => {
+  const { createService } = await import('../shared/templates.js');
+  const { connectService, nanoDsnFor, nanoStorageClash } = await import('../shared/manage.js');
+  const { buildCompose } = await import('../shared/compose.js');
+  const YAML = (await import('yaml')).default;
+  const pg = createService('postgres', []);
+  const nano = createService('nanomdm', [pg.id]);
+  const api = createService('nestjs', [pg.id, nano.id]);
+  const stack = { version: 1, name: 'mdm', services: [pg, nano, api], extraTop: {} };
+  assert.equal(nanoDsnFor(pg, nano), 'MDM_STORAGE_DSN');
+  assert.equal(nanoDsnFor(pg, api), null);
+
+  // A user made under Manage, with a password that needs escaping in a URL.
+  const set = connectService(stack, pg.id, nano.id, { login: { user: 'nanomdm', password: 'p@ss/1', database: 'nanomdm' } });
+  assert.deepEqual(set, ['MDM_STORAGE_DSN']);
+  const dsn = nano.env.find((e) => e.key === 'MDM_STORAGE_DSN');
+  assert.equal(dsn.value, `postgres://nanomdm:p%40ss%2F1@${pg.id}:5432/nanomdm?sslmode=disable`);
+  assert.equal(dsn.secret, true);
+  assert.equal(nano.env.some((e) => e.key === 'DATABASE_URL'), false);
+  assert.ok(nano.dependsOn.some((d) => d.service === pg.id));
+  assert.equal((nano.command.match(/-storage-dsn/g) || []).length, 1);
+
+  // An older card: the reserved name goes, the flag is repointed, nothing arrives twice.
+  const old = createService('nanomdm', [pg.id, nano.id, api.id]);
+  old.env.find((e) => e.key === 'MDM_STORAGE_DSN').key = 'NANOMDM_STORAGE_DSN';
+  old.command = old.command.replace('MDM_STORAGE_DSN', 'NANOMDM_STORAGE_DSN');
+  stack.services.push(old);
+  connectService(stack, pg.id, old.id, {});
+  assert.deepEqual(nanoStorageClash(old), []);
+  assert.equal(old.env.some((e) => e.key === 'NANOMDM_STORAGE_DSN'), false);
+  assert.match(old.command, /-storage pgsql -storage-dsn \$\{\{MDM_STORAGE_DSN\}\} -listen :9000$/);
+  const doc = YAML.parse(buildCompose(stack, { mode: 'local', externalizeSecrets: false }).yaml);
+  assert.match(doc.services[old.id].command, /-storage-dsn postgres:\/\/\S+@\S+:5432\/\S+\?sslmode=disable /);
+
+  // A command without the flag gets it, once.
+  const bare = createService('nanomdm', stack.services.map((s) => s.id));
+  bare.command = '-ca /app/certs/ca.pem -api k';
+  stack.services.push(bare);
+  connectService(stack, pg.id, bare.id, {});
+  assert.equal(bare.command, '-ca /app/certs/ca.pem -api k -storage pgsql -storage-dsn ${{MDM_STORAGE_DSN}}');
+
+  // Other services keep the usual variable.
+  assert.deepEqual(connectService(stack, pg.id, api.id, {}), ['DATABASE_URL']);
+});

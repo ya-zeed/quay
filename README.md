@@ -36,6 +36,13 @@ variable with one of those names next to its flag stops NanoMDM with "must have 
 number of storage and DSN flags". New cards call the variable `MDM_STORAGE_DSN`; for an
 older card, the Manage tab offers the rename.
 
+**NanoMDM's database.** NanoMDM takes its database address from the `-storage-dsn` flag
+of its start command, not from `DATABASE_URL`. On the PostgreSQL card, **Manage** →
+create the database and the user, then **Connect a service** → the NanoMDM card: Quay
+writes the address to the variable the flag reads and adds `sslmode=disable`. NanoMDM
+does not create its tables; load the `schema.sql` from NanoMDM's `storage/pgsql` folder
+into a new database once.
+
 ### With Node.js
 
 Needs Node.js 20 or newer, and Docker running for live status (the canvas and the
