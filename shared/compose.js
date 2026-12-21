@@ -539,6 +539,11 @@ export function lintStack(stack, options = {}) {
   for (const svc of stack.services) {
     const src = svc.source || {};
     if (svc.kind === 'nanomdm') {
+      const doubled = [['NANOMDM_STORAGE', /(?:^|\s)-storage[= ]/], ['NANOMDM_STORAGE_DSN', /(?:^|\s)-(?:storage-)?dsn[= ]/], ['NANOMDM_STORAGE_OPTIONS', /(?:^|\s)-storage-options[= ]/]]
+        .filter(([key, flag]) => flag.test(svc.command || '') && svc.env.some((e) => e.key === key)).map(([key]) => key);
+      if (doubled.length) {
+        add('warn', svc.id, `NanoMDM 0.9 and newer read ${doubled.join(', ')} from the environment as well as from the start command, so the value arrives twice and NanoMDM stops with "must have same number of storage and DSN flags". Rename the variable under Manage.`);
+      }
       const ca = /(?:^|\s)-ca[= ]+(\S+)/.exec(svc.command || '');
       if (ca && !svc.volumes.some((v) => v.generated && typeof v.content === 'string' && v.target === ca[1])) {
         add('warn', svc.id, `NanoMDM reads its CA certificate from ${ca[1]} and stops at start when that file is missing. Paste the certificate under Manage, or make sure the folder mounted there holds it.`);

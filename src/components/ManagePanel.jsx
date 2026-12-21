@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Copy, Dices, Download, Eye, EyeOff, Link2, Lock, Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
 import {
   ADMIN_LOGINS, LOGINS, SAFE_PASSWORD, SAFE_PASSWORD_HINT, addObserveKeys, clearMqttTls, clearRedisPassword, collectorsOn, connectService, connectionFor, expand,
-  hasObserveKeys, manageMqtt, mqttCertificate, mqttManaged, mqttSettings, mqttUsers, nanoCa, nanoCaPath, pemCertificates, redisHasPassword, removeMqttUser, sendTelemetryTo,
+  hasObserveKeys, manageMqtt, mqttCertificate, mqttManaged, mqttSettings, mqttUsers, fixNanoStorage, nanoCa, nanoCaPath, nanoStorageClash, pemCertificates, redisHasPassword, removeMqttUser, sendTelemetryTo,
   setMqttPlain, setMqttTls, setMqttUser, setNanoCa, setRedisPassword, valueOf,
 } from '../../shared/manage.js';
 import { isUp, statusOf } from '../../shared/runtime.js';
@@ -465,6 +465,32 @@ function MqttEncryption({ svc }) {
   );
 }
 
+/** NanoMDM 0.9+: a variable that doubles a storage flag stops it at start. Offers the rename. */
+function NanoStorage({ svc }) {
+  const editStack = useStore((s) => s.editStack);
+  const notify = useStore((s) => s.notify);
+  const clash = nanoStorageClash(svc);
+  if (!clash.length) return null;
+  const fix = () => {
+    let renamed = [];
+    editStack((stack) => { renamed = fixNanoStorage(stack, svc.id); });
+    notify(renamed.length ? `Renamed ${renamed.join(', ')}. Redeploy ${svc.id} to apply.` : 'Nothing to rename.', renamed.length ? 'ok' : undefined);
+  };
+  return (
+    <section>
+      <h3>Storage setting</h3>
+      <p className="finding finding-warn">
+        NanoMDM 0.9 and newer read <span className="mono">{clash.join(', ')}</span> from the environment as well as from the start command.
+        The value arrives twice and NanoMDM stops with "must have same number of storage and DSN flags".
+      </p>
+      <div className="btn-row">
+        <button type="button" className="btn btn-primary" onClick={fix}>Rename the variable</button>
+      </div>
+      <p className="field-hint">The value stays the same. Only the name changes, here and wherever another service refers to it.</p>
+    </section>
+  );
+}
+
 /** NanoMDM: the CA certificate it checks device certificates against, kept on the canvas. */
 function NanoCa({ svc }) {
   const updateService = useStore((s) => s.updateService);
@@ -829,6 +855,7 @@ export default function ManagePanel({ svc, container }) {
       {app ? <Observability svc={svc} /> : null}
       {svc.kind === 'redis' ? <RedisAdmin svc={svc} container={container} running={running} /> : null}
       {svc.kind === 'mqtt' ? <MqttAdmin svc={svc} /> : null}
+      {svc.kind === 'nanomdm' ? <NanoStorage svc={svc} /> : null}
       {svc.kind === 'nanomdm' ? <NanoCa svc={svc} /> : null}
       {ADMIN_LOGINS[svc.kind] && svc.kind !== 'redis' ? <Login svc={svc} deployed={Boolean(container)} /> : null}
       {sql && running ? <SqlAdmin svc={svc} container={container} onLogin={(c) => setCreated((list) => [...list.filter((x) => x.user !== c.user), c])} /> : null}

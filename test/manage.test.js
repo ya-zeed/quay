@@ -204,3 +204,36 @@ test('NanoMDM gets its CA certificate as a file from the canvas', async () => {
   other.command += ' -intermediate /app/certs/int.pem';
   assert.throws(() => setNanoCa(other, pem), /also reads \/app\/certs\/int\.pem/);
 });
+
+test('a NanoMDM variable that doubles a storage flag is found and renamed', async () => {
+  const { createService } = await import('../shared/templates.js');
+  const { nanoStorageClash, fixNanoStorage } = await import('../shared/manage.js');
+  const { buildCompose } = await import('../shared/compose.js');
+  const YAML = (await import('yaml')).default;
+
+  // A new card does not clash.
+  const fresh = createService('nanomdm', []);
+  assert.deepEqual(nanoStorageClash(fresh), []);
+  assert.match(fresh.command, /-storage-dsn \$\{\{MDM_STORAGE_DSN\}\}/);
+
+  // A card made before the rename does.
+  const old = createService('nanomdm', []);
+  old.env.find((e) => e.key === 'MDM_STORAGE_DSN').key = 'NANOMDM_STORAGE_DSN';
+  old.command = old.command.replace('MDM_STORAGE_DSN', 'NANOMDM_STORAGE_DSN');
+  const api = createService('nestjs', [old.id]);
+  api.env.push({ key: 'MDM_DB', value: `\${{${old.id}.NANOMDM_STORAGE_DSN}}`, secret: true });
+  const stack = { version: 1, name: 'mdm', services: [old, api], extraTop: {} };
+  assert.deepEqual(nanoStorageClash(old), ['NANOMDM_STORAGE_DSN']);
+  assert.ok(buildCompose(stack).issues.some((i) => i.service === old.id && /same number of storage and DSN flags/.test(i.message)));
+
+  assert.deepEqual(fixNanoStorage(stack, old.id), ['NANOMDM_STORAGE_DSN to MDM_STORAGE_DSN']);
+  assert.deepEqual(nanoStorageClash(old), []);
+  assert.ok(old.env.some((e) => e.key === 'MDM_STORAGE_DSN') && !old.env.some((e) => e.key === 'NANOMDM_STORAGE_DSN'));
+  assert.equal(api.env.find((e) => e.key === 'MDM_DB').value, `\${{${old.id}.MDM_STORAGE_DSN}}`);
+  const built = buildCompose(stack, { mode: 'local', externalizeSecrets: false });
+  assert.ok(!built.issues.some((i) => i.level === 'error'), JSON.stringify(built.issues));
+  const doc = YAML.parse(built.yaml);
+  assert.match(doc.services[old.id].command, /-storage-dsn postgres:\/\//);
+  assert.equal(doc.services[old.id].environment.NANOMDM_STORAGE_DSN, undefined);
+  assert.deepEqual(fixNanoStorage(stack, old.id), []);
+});

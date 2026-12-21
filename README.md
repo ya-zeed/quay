@@ -30,6 +30,12 @@ Under the NanoMDM service's **Manage** tab, paste the certificate, or take it fr
 running step-ca on the same canvas with one click. Quay delivers it to the path the
 start command reads and adds it to the handoff bundle as `nanomdm-ca.pem`.
 
+**NanoMDM 0.9 and newer** read `NANOMDM_STORAGE`, `NANOMDM_STORAGE_DSN` and
+`NANOMDM_STORAGE_OPTIONS` from the environment and add them to the matching flags. A
+variable with one of those names next to its flag stops NanoMDM with "must have same
+number of storage and DSN flags". New cards call the variable `MDM_STORAGE_DSN`; for an
+older card, the Manage tab offers the rename.
+
 ### With Node.js
 
 Needs Node.js 20 or newer, and Docker running for live status (the canvas and the

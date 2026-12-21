@@ -140,11 +140,14 @@ const TEMPLATES = {
     probes: [probe('https', 9000, '/health')],
   }),
   nanomdm: () => ({
-    source: { type: 'image', image: 'ghcr.io/micromdm/nanomdm:0.8.0', context: '', dockerfile: '', target: '' },
-    command: '-ca /app/certs/ca.pem -api ${{NANOMDM_API_KEY}} -storage pgsql -storage-dsn ${{NANOMDM_STORAGE_DSN}} -listen :9000',
+    source: { type: 'image', image: 'ghcr.io/micromdm/nanomdm:0.9.0', context: '', dockerfile: '', target: '' },
+    // NanoMDM 0.9 and newer also read NANOMDM_STORAGE, NANOMDM_STORAGE_DSN and
+    // NANOMDM_STORAGE_OPTIONS from the environment and add them to the flags, so a
+    // variable with one of those names next to its flag gives the value twice.
+    command: '-ca /app/certs/ca.pem -api ${{NANOMDM_API_KEY}} -storage pgsql -storage-dsn ${{MDM_STORAGE_DSN}} -listen :9000',
     env: [
       env('NANOMDM_API_KEY', 'change-me', true),
-      env('NANOMDM_STORAGE_DSN', 'postgres://nanomdm:change-me@postgres:5432/nanomdm?sslmode=disable', true),
+      env('MDM_STORAGE_DSN', 'postgres://nanomdm:change-me@postgres:5432/nanomdm?sslmode=disable', true),
     ],
     ports: [port(9002, 9000)],
     volumes: [vol('./nanomdm/certs', '/app/certs', 'bind', true)],
@@ -410,7 +413,7 @@ export function starterStack() {
   );
   api2.dependsOn = [dep('postgres'), dep('redis'), dep('mqtt'), dep('step-ca'), dep('nanomdm')];
 
-  nanomdm.env.find((e) => e.key === 'NANOMDM_STORAGE_DSN').value =
+  nanomdm.env.find((e) => e.key === 'MDM_STORAGE_DSN').value =
     'postgres://${{postgres.POSTGRES_USER}}:${{postgres.POSTGRES_PASSWORD}}@postgres:5432/${{postgres.POSTGRES_DB}}?sslmode=disable';
   nanomdm.dependsOn = [dep('postgres')];
 

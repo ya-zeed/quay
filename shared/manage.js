@@ -381,3 +381,45 @@ export function setNanoCa(svc, pem) {
   if (!NANO_CA_FLAG.test(svc.command || '')) svc.command = `-ca ${target} ${svc.command || ''}`.trim();
   return removed.map((v) => v.source || v.target);
 }
+
+// ---- NanoMDM's storage flags --------------------------------------------------------------
+
+// NanoMDM 0.9 and newer read these variables themselves and add them to the matching flag.
+// With both the flag and the variable set, the value arrives twice and NanoMDM stops with
+// "must have same number of storage and DSN flags".
+const NANO_LIST_FLAGS = [
+  { key: 'NANOMDM_STORAGE', flag: /(?:^|\s)-storage[= ]/, rename: 'MDM_STORAGE' },
+  { key: 'NANOMDM_STORAGE_DSN', flag: /(?:^|\s)-(?:storage-)?dsn[= ]/, rename: 'MDM_STORAGE_DSN' },
+  { key: 'NANOMDM_STORAGE_OPTIONS', flag: /(?:^|\s)-storage-options[= ]/, rename: 'MDM_STORAGE_OPTIONS' },
+];
+
+/** The variables of a NanoMDM service that double a flag of its start command. */
+export function nanoStorageClash(svc) {
+  if (svc.kind !== 'nanomdm') return [];
+  return NANO_LIST_FLAGS.filter((f) => f.flag.test(svc.command || '') && (svc.env || []).some((e) => e.key === f.key)).map((f) => f.key);
+}
+
+/** Renames the doubled variables and every reference to them, in this service and the others. */
+export function fixNanoStorage(stack, id) {
+  const svc = stack.services.find((s) => s.id === id);
+  if (!svc) return [];
+  const renamed = [];
+  for (const key of nanoStorageClash(svc)) {
+    const to = NANO_LIST_FLAGS.find((f) => f.key === key).rename;
+    if (svc.env.some((e) => e.key === to)) continue;
+    const own = new RegExp(`\\$\\{\\{\\s*${key}\\s*\\}\\}`, 'g');
+    const other = new RegExp(`\\$\\{\\{\\s*${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.${key}\\s*\\}\\}`, 'g');
+    for (const s of stack.services) {
+      const swap = (text) => {
+        if (typeof text !== 'string') return text;
+        const out = text.replace(other, `\${{${id}.${to}}}`);
+        return s.id === id ? out.replace(own, `\${{${to}}}`) : out;
+      };
+      s.command = swap(s.command);
+      for (const e of s.env || []) e.value = swap(e.value);
+    }
+    svc.env.find((e) => e.key === key).key = to;
+    renamed.push(`${key} to ${to}`);
+  }
+  return renamed;
+}
