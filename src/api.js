@@ -56,7 +56,14 @@ export const api = {
   inspectCertificate: (cert, key) => request('/api/tls/inspect', { method: 'POST', body: JSON.stringify({ cert, key }) }),
   manageInfo: (containerId, kind) => request(`/api/containers/${containerId}/manage/${kind}`),
   manage: (containerId, kind, body) => request(`/api/containers/${containerId}/manage/${kind}`, { method: 'POST', body: JSON.stringify(body) }),
-  validate: (yaml, env) => request('/api/validate', { method: 'POST', body: JSON.stringify({ yaml, env }) }),
+  validate: (yaml, env, files) => request('/api/validate', { method: 'POST', body: JSON.stringify({ yaml, env, files }) }),
+  // Streams the progress of building a release. Resolves with { id, file, bytes } or null when it failed.
+  async release(body, onChunk) {
+    let all = '';
+    await stream('/api/release', body, (text) => { all += text; onChunk(text); });
+    const m = all.match(/\[release (\{.*\})\]\s*$/);
+    return m ? JSON.parse(m[1]) : null;
+  },
   deploy: (stack, services, options, onChunk) => stream('/api/deploy', { stack, services, ...options }, onChunk),
   down: (name, volumes, onChunk) => stream('/api/down', { name, volumes }, onChunk),
 };

@@ -13,6 +13,72 @@ import MetricsCharts from './MetricsCharts.jsx';
 import ErrorBoundary from './ErrorBoundary.jsx';
 import ManagePanel from './ManagePanel.jsx';
 import { canManage } from '../../shared/manage.js';
+import { ONCE_NAME, onceServiceName } from '../../shared/once.js';
+
+// A multi-line field that saves when it loses focus, like the one-line fields do.
+function CommitArea({ value, onCommit, ...rest }) {
+  const [draft, setDraft] = useState(value ?? '');
+  useEffect(() => setDraft(value ?? ''), [value]);
+  return (
+    <textarea
+      {...rest}
+      className="input mono"
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => draft !== (value ?? '') && onCommit(draft)}
+      spellCheck={false}
+      autoComplete="off"
+    />
+  );
+}
+
+/** Commands a service needs exactly once on a server: seeding, first-time setup. */
+function RunOnce({ svc }) {
+  const updateService = useStore((s) => s.updateService);
+  const stack = useStore((s) => s.stack);
+  const containers = useStore((s) => s.runtime.containers);
+  const update = (fn) => updateService(svc.id, fn);
+  const tasks = svc.once || [];
+  const stateOf = (task) => {
+    if (!ONCE_NAME.test(task.name || '')) return null;
+    const c = containers.find((x) => x.project === stack.name && x.service === onceServiceName(stack, svc, task));
+    if (!c) return { tone: 'idle', text: 'Has not run here yet. It runs at the next deploy.' };
+    if (c.state === 'running') return { tone: 'wait', text: 'Running now.' };
+    if (c.state === 'exited' && c.exitCode === 0) return { tone: 'ok', text: 'Done on this machine. It will not run again.' };
+    if (c.state === 'exited') return { tone: 'bad', text: `Failed with exit code ${c.exitCode}. It runs again at the next deploy; its logs say why.` };
+    return { tone: 'idle', text: 'Waiting for the services it depends on.' };
+  };
+  return (
+    <section>
+      <h3>Run once</h3>
+      {tasks.map((t, i) => {
+        const state = stateOf(t);
+        const badName = Boolean(t.name) && !ONCE_NAME.test(t.name);
+        return (
+          <div className="once-task" key={i}>
+            <div className="once-row">
+              <Commit mono value={t.name} placeholder="name, e.g. seed" aria-label="Name of the task" onCommit={(v) => update((s) => { s.once[i].name = v.trim().toLowerCase(); })} />
+              <select className="input" aria-label="When it runs" value={t.when === 'after' ? 'after' : 'before'} onChange={(e) => update((s) => { s.once[i].when = e.target.value; })}>
+                <option value="before">Before {svc.id} starts</option>
+                <option value="after">After {svc.id} is up</option>
+              </select>
+              <button type="button" className="icon-btn" title="Remove this task" onClick={() => update((s) => { s.once.splice(i, 1); })}><Trash2 size={14} /></button>
+            </div>
+            <CommitArea rows={2} value={t.command} placeholder="npm run seed" aria-label="Command to run" onCommit={(v) => update((s) => { s.once[i].command = v; })} />
+            {badName ? <p className="field-hint once-bad">Use lowercase letters, digits and dashes for the name.</p> : null}
+            {state ? <p className={`field-hint once-state tone-${state.tone}`}><i className="lamp" />{state.text}</p> : null}
+          </div>
+        );
+      })}
+      <button type="button" className="btn" onClick={() => update((s) => { s.once = [...(s.once || []), { name: '', command: '', when: 'before' }]; })}><Plus size={14} />Add a task</button>
+      <p className="field-hint">
+        For work that must happen exactly once per server, such as seeding a database or first-time setup of a certificate authority. The command runs in a container of its own
+        with this service's image, variables and storage. When it succeeds it leaves a marker, so later deploys and the production installer skip it. "Before" makes {svc.id} wait for it.
+        To run a task again, give it a new name. The image needs a shell.
+      </p>
+    </section>
+  );
+}
 
 // The terminal emulator is large, so it loads only when the tab is opened.
 const TerminalPanel = lazy(() => import('./TerminalPanel.jsx'));
@@ -722,6 +788,8 @@ function Settings({ svc }) {
       </section>
 
       {svc.kind === 'proxy' || svc.kind === 'nginx' ? <Routes svc={svc} /> : null}
+
+      <RunOnce svc={svc} />
 
       <section>
         <h3>Limits</h3>

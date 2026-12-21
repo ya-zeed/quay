@@ -31,6 +31,8 @@ import { manageAct, manageInfo } from './manage.js';
 import { describeCertificate, selfSignedCertificate } from './tls.js';
 import { metricsFor, startMetrics } from './metrics.js';
 import { runProbe } from './probes.js';
+import { clearOldReleases, prepareRelease, sendRelease } from './release.js';
+import { onceServiceName, onceTasks } from '../shared/once.js';
 import { attachTerminal } from './terminal.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -324,7 +326,7 @@ function runCommand(command, args, options = {}) {
 
 // Lets Docker Compose itself read the generated file, the same way production will.
 app.post('/api/validate', wrap(async (req, res) => {
-  const { yaml, env } = req.body || {};
+  const { yaml, env, files } = req.body || {};
   if (typeof yaml !== 'string' || !yaml.trim()) {
     res.status(400).json({ error: 'Nothing to check.' });
     return;
@@ -334,6 +336,12 @@ app.post('/api/validate', wrap(async (req, res) => {
     const file = path.join(dir, 'docker-compose.yml');
     fs.writeFileSync(file, yaml);
     fs.writeFileSync(path.join(dir, '.env'), typeof env === 'string' ? env : '');
+    // Compose refuses a file that names an env file it cannot find, so they are written too.
+    for (const f of Array.isArray(files) ? files.slice(0, 200) : []) {
+      if (!f || typeof f.text !== 'string' || !/^env\/[A-Za-z0-9._-]+\.env$/.test(f.name || '')) continue;
+      fs.mkdirSync(path.join(dir, 'env'), { recursive: true });
+      fs.writeFileSync(path.join(dir, f.name), f.text);
+    }
     const result = await runCommand('docker', ['compose', '-f', file, '--project-directory', dir, 'config', '-q'], { cwd: dir, timeout: 20000 });
     const output = result.output.split(dir).join('.').replace(/time="[^"]*" level=warning msg="((?:[^"\\]|\\.)*)"/g, (_m, msg) => msg.replace(/\\"/g, '"')).trim();
     res.json({ available: result.available, ok: result.available && result.code === 0, output });
@@ -425,6 +433,11 @@ app.post('/api/deploy', wrap(async (req, res) => {
   const projectDir = stack.projectDir && fs.existsSync(stack.projectDir) ? stack.projectDir : dir;
 
   const only = Array.isArray(services) ? services.filter((s) => stack.services.some((x) => x.id === s)) : [];
+  // Compose brings along what a chosen service waits for, but not the tasks that run after it.
+  for (const id of [...only]) {
+    const svc = stack.services.find((x) => x.id === id);
+    for (const task of onceTasks(svc)) if (task.when === 'after') only.push(onceServiceName(stack, svc, task));
+  }
   const args = ['compose', '-p', stack.name, '-f', file, '--project-directory', projectDir, 'up', '-d'];
   if (pull) args.push('--pull', 'always');
   if (build) args.push('--build');
@@ -446,6 +459,12 @@ app.post('/api/down', wrap(async (req, res) => {
   streamCompose(res, args, dataDir);
 }));
 
+// A release for a server without internet: every image under one tag, the files and an installer.
+app.post('/api/release', wrap(async (req, res) => {
+  await prepareRelease(res, req.body, dataDir);
+}));
+app.get('/api/release/:id', sendRelease);
+
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Unknown API route.' }));
 
 const dist = path.join(root, 'dist');
@@ -456,6 +475,7 @@ if (fs.existsSync(dist)) {
   app.get('/', (_req, res) => res.type('text').send('The interface is not built yet. Run: npm run build'));
 }
 
+clearOldReleases(dataDir);
 const server = http.createServer(app);
 attachTerminal(server, (req) => refuseOrigin(req) || (auth.isAuthenticated(req) ? null : 'Sign in first.'));
 startMetrics();

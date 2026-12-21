@@ -173,11 +173,33 @@ Windows). Set `DOCKER_HOST` to point it somewhere else.
   linked to nginx on the canvas are listed with their ports, ready to add as routes,
   and a route can name the port nginx listens on, to give a service a port of its
   own (Quay publishes it).
-- **Export compose**: a production file (secrets moved to `.env`, local-only ports
-  left out, registry images instead of builds, log rotation) or a local file. Docker
-  Compose itself checks the result, and a list of checks shows what to fix first.
-  **Download handoff bundle** gives one zip with `docker-compose.yml`, `.env.example`,
-  any generated files and `DEPLOY.md`, step-by-step notes for whoever deploys it.
+- **Export compose**: a production file (local-only ports left out, registry images
+  instead of builds, log rotation) or a local file. Docker Compose itself checks the
+  result, and a list of checks shows what to fix first.
+  - **One env file per service**: each service reads `env/<service>.env`, and the
+    compose file holds no values. A secret that a start command or health check uses
+    is the one thing still read from the `.env` next to the compose file, because
+    only that file feeds `${NAME}` in compose.
+  - **Download the files (.zip)**: `docker-compose.yml`, the env files with secret
+    values written as `__FILL_IN__`, generated files and `DEPLOY.md`. For a server
+    that can pull images.
+- **USB release** (in the export window): for a server without internet. Pick a tag;
+  Quay finds the image each service runs, tags it `<stack>/<service>:<tag>`, saves
+  them all with `docker save`, and gives you one `.tar` with the images, the compose
+  file, the env files, generated configuration, `IMAGES.txt`, `DEPLOY.md` and
+  `install.sh`. On the server: `tar -xf <file>`, `cd <folder>`, `sh install.sh`. The
+  script loads the images and starts the stack; nothing is pulled or built. You
+  choose whether the real passwords travel in the release; without them the script
+  stops until every `__FILL_IN__` is replaced. A service built from source must have
+  been deployed once, so there is a tested image to ship. Each release leaves its
+  tagged images on this machine; remove old ones with `docker rmi` when disk runs low.
+- **Run once** (Settings of a service): commands that must happen exactly once per
+  server, such as seeding a database or adding a provisioner to step-ca. Each runs in
+  a container of its own with the service's image, variables and storage, before the
+  service starts or after it is up. When it succeeds it leaves a marker in the
+  `quay-once` volume, so later deploys and the production installer skip it. A task
+  that fails leaves no marker and runs again next time. To run one again on purpose,
+  rename it. The image needs a shell.
 
 Write `${{postgres.POSTGRES_PASSWORD}}` in a variable to reuse another service's
 value; it is resolved when the file is generated.

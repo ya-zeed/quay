@@ -34,6 +34,7 @@ export function buildHandoff(stack, options, built) {
     add('| `.env.example` | Every secret the stack needs, values blank. Copy to `.env` and fill in. |');
     add('| `.env` | Not in this bundle. Create it on the server; never commit it. |');
   }
+  if (built.envFiles?.length) add('| `env/<service>.env.example` | The variables of each service, secret values written as `__FILL_IN__`. Copy each to `env/<service>.env` and fill in. |');
   for (const f of built.extraFiles || []) add(`| \`${f.name}\` | Generated configuration. Keep it next to \`docker-compose.yml\`. |`);
   add('');
 
@@ -56,6 +57,12 @@ export function buildHandoff(stack, options, built) {
   if (built.secrets?.length) {
     add(`${step++}. Copy \`.env.example\` to \`.env\` and set a real value for each secret:`, '');
     for (const s of built.secrets) add(`   - \`${s.name}\`, used by ${s.usedBy.join(', ')}`);
+    add('');
+  }
+
+  if (built.envFiles?.length) {
+    add(`${step++}. In \`env/\`, copy each \`<service>.env.example\` to \`<service>.env\`. Compose will not start without them. Replace every \`__FILL_IN__\` with the real value:`, '');
+    for (const f of built.envFiles) add(`   - \`${f.name}\`${f.secrets ? `, ${f.secrets} value${f.secrets === 1 ? '' : 's'} to fill in` : ', nothing to fill in'}`);
     add('');
   }
 
@@ -98,7 +105,14 @@ export function buildHandoff(stack, options, built) {
   const order = startOrder(stack);
   if (order.length > 1) add(`Compose starts the services in dependency order: ${order.join(' → ')}.`, '');
 
-  add('## Check that it is working', '', '```bash', 'docker compose ps', '```', '');
+  if (built.once?.length) {
+    add('## Steps that run once', '');
+    add('These run by themselves at the first start and never again on this server. Nobody has to run them by hand.', '');
+    for (const o of built.once) add(`- \`${o.task}\` for ${o.service}: runs ${o.when === 'after' ? `after ${o.service} is up` : `before ${o.service} starts; ${o.service} waits for it`}.`);
+    add('', 'Each leaves a marker in the `quay-once` volume and shows `exited (0)` when done. A step that fails runs again at the next `docker compose up -d`.', '');
+  }
+
+  add('## Check that it is working', '', '```bash', 'docker compose ps -a', '```', '');
   const checked = stack.services.filter((s) => s.healthcheck && !s.healthcheck.disable).map((s) => s.id);
   const unchecked = stack.services.filter((s) => !s.healthcheck || s.healthcheck.disable).map((s) => s.id);
   if (checked.length) add(`These services report their own health and should show \`healthy\` within a minute or two: ${checked.join(', ')}.`, '');

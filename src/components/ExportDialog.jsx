@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { strToU8, zipSync } from 'fflate';
-import { Check, CircleAlert, Copy, Download, Info, Package, TriangleAlert } from 'lucide-react';
+import { ArrowLeft, Check, CircleAlert, Copy, Download, HardDriveDownload, Info, Package, TriangleAlert } from 'lucide-react';
 import { buildCompose } from '../../shared/compose.js';
 import { buildHandoff } from '../../shared/handoff.js';
+import { TAG_HINT, TAG_OK, buildRelease, defaultTag, releaseImage } from '../../shared/release.js';
 import { api } from '../api.js';
 import { useStore } from '../store.js';
-import { copyText, download } from '../format.js';
+import { bytes, copyText, download } from '../format.js';
 import Dialog from './Dialog.jsx';
 
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -30,26 +31,207 @@ function highlight(text, kind) {
 
 const ICON = { error: CircleAlert, warn: TriangleAlert, info: Info };
 
+/** Building a release: the tag, what goes in, the progress, then the download. */
+function ReleasePanel({ stack, options, onBack }) {
+  const matched = useStore((s) => s.matched);
+  const connected = useStore((s) => s.runtime.docker.connected);
+  const [tag, setTag] = useState(defaultTag());
+  const [includeSecrets, setIncludeSecrets] = useState(true);
+  const [phase, setPhase] = useState('ready'); // ready | building | done | failed
+  const [output, setOutput] = useState('');
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState('');
+  const pre = useRef(null);
+  const tagOk = TAG_OK.test(tag);
+  const nameOk = /^[a-z0-9][a-z0-9_-]*$/.test(stack.name || '');
+  const shared = { logRotation: options.logRotation, proxyOnly: options.proxyOnly };
+  const draft = useMemo(() => buildRelease(stack, { tag: tagOk ? tag : 'tag', includeSecrets, options: shared }), [stack, tag, tagOk, includeSecrets, options.logRotation, options.proxyOnly]);
+  const errors = draft.built.issues.filter((i) => i.level === 'error');
+  const rows = stack.services.map((svc) => {
+    const built = svc.source?.type === 'build';
+    const c = matched[svc.id];
+    return {
+      id: svc.id,
+      image: releaseImage(stack, svc.id, tagOk ? tag : 'tag'),
+      from: c ? 'the image its container runs now' : built ? 'not built on this machine yet' : `${svc.source?.image || 'no image set'}, pulled if it is not here`,
+      blocked: !c && built,
+    };
+  });
+  const blocked = rows.filter((r) => r.blocked);
+  const secretCount = draft.built.envFiles.reduce((n, f) => n + f.secrets, 0) + (draft.built.secrets?.length || 0);
+
+  useEffect(() => {
+    if (pre.current) pre.current.scrollTop = pre.current.scrollHeight;
+  }, [output]);
+
+  const build = async () => {
+    setPhase('building');
+    setOutput('');
+    setError('');
+    setResult(null);
+    try {
+      const made = await api.release({ stack, tag, includeSecrets, options: shared }, (text) => setOutput((o) => o + text.replace(/\[(release|failed|exit)[^\n]*\]\s*$/, '')));
+      if (made) {
+        setResult(made);
+        setPhase('done');
+      } else setPhase('failed');
+    } catch (err) {
+      setError(err.message);
+      setPhase('failed');
+    }
+  };
+
+  return (
+    <div className="release">
+      <div className="release-head">
+        <button type="button" className="btn" onClick={onBack} disabled={phase === 'building'}><ArrowLeft size={14} />Back to the files</button>
+        <h3>Release for a server without internet</h3>
+      </div>
+      <p className="muted">
+        One <span className="mono">.tar</span> file for the USB drive: every image saved under your tag, the compose file, an env file per service,
+        the generated configuration and <span className="mono">install.sh</span>. On the server it is unpacked and started with one command.
+      </p>
+
+      {phase === 'ready' || phase === 'failed' ? (
+        <>
+          <div className="release-form">
+            <label className="field">
+              <span className="field-label">Tag for this release</span>
+              <input className={`input mono${tagOk ? '' : ' has-error'}`} value={tag} onChange={(e) => setTag(e.target.value.trim())} spellCheck={false} autoComplete="off" aria-invalid={!tagOk} />
+              <span className="field-hint">{tagOk ? 'Every image is saved under this tag. A version such as 1.4.0 or a date both work.' : TAG_HINT}</span>
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={includeSecrets} onChange={(e) => setIncludeSecrets(e.target.checked)} />
+              <span>
+                Include the real passwords and keys
+                <small>
+                  {includeSecrets
+                    ? `The release installs with no editing. The drive then carries ${secretCount} secret value${secretCount === 1 ? '' : 's'} in plain text, so hand it over in person.`
+                    : `${secretCount} secret value${secretCount === 1 ? ' is' : 's are'} written as __FILL_IN__. The install script stops until they are filled in on the server.`}
+                </small>
+              </span>
+            </label>
+          </div>
+
+          <table className="release-table">
+            <thead><tr><th>Service</th><th>Saved as</th><th>Taken from</th></tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.id} className={r.blocked ? 'is-blocked' : ''}>
+                  <td className="mono">{r.id}</td>
+                  <td className="mono">{r.image}</td>
+                  <td>{r.from}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {draft.built.once.length ? (
+            <p className="field-hint">
+              Runs once on the server, by itself: {draft.built.once.map((o) => `${o.task} (${o.when === 'after' ? 'after' : 'before'} ${o.service})`).join(', ')}.
+            </p>
+          ) : null}
+
+          {!connected ? <p className="finding finding-error">Docker is not running, so the images cannot be saved.</p> : null}
+          {!nameOk ? <p className="finding finding-error">Give the stack a name made of lowercase letters, digits, dashes or underscores. It becomes part of every image name.</p> : null}
+          {blocked.length ? (
+            <p className="finding finding-error">
+              {blocked.map((r) => r.id).join(', ')} {blocked.length === 1 ? 'is' : 'are'} built from source and {blocked.length === 1 ? 'has' : 'have'} no container here. Deploy {blocked.length === 1 ? 'it' : 'them'} once, so there is a tested image to ship.
+            </p>
+          ) : null}
+          {errors.map((e, i) => <p key={i} className="finding finding-error"><span className="mono">{e.service}</span> {e.message}</p>)}
+          {error ? <p className="finding finding-error">{error}</p> : null}
+          {phase === 'failed' && !error ? <p className="finding finding-error">The release was not built. The last lines below say why.</p> : null}
+          {phase === 'failed' && output ? <pre className="code release-output" ref={pre} tabIndex={0}>{output}</pre> : null}
+
+          <div className="btn-row release-go">
+            <button type="button" className="btn btn-primary" disabled={!connected || !tagOk || !nameOk || blocked.length > 0 || errors.length > 0} onClick={build}>
+              <HardDriveDownload size={15} />{phase === 'failed' ? 'Build the release again' : 'Build the release'}
+            </button>
+            <span className="muted">Saving the images takes a few minutes for a large stack.</span>
+          </div>
+        </>
+      ) : null}
+
+      {phase === 'building' ? (
+        <>
+          <p className="finding finding-info">Building {stack.name}-{tag}. Keep this window open.</p>
+          <pre className="code release-output" ref={pre} tabIndex={0}>{output || 'Starting…'}</pre>
+        </>
+      ) : null}
+
+      {phase === 'done' && result ? (
+        <>
+          <p className="finding finding-ok">The release is built: {result.images.length} image{result.images.length === 1 ? '' : 's'} saved under the tag {tag}.</p>
+          <div className="release-download">
+            <a className="btn btn-primary" href={`/api/release/${result.id}`} download={result.file}><Download size={15} />Download {result.file} ({bytes(result.bytes)})</a>
+            <button type="button" className="btn" onClick={() => setPhase('ready')}>Build another</button>
+          </div>
+          <div className="release-steps">
+            <h4>For the IS team</h4>
+            <ol>
+              <li>Copy <span className="mono">{result.file}</span> to the USB drive, then onto the server.</li>
+              <li>Unpack it and start the stack:
+                <pre className="code release-cmd">{`tar -xf ${result.file}\ncd ${result.file.replace(/\.tar$/, '')}\nsh install.sh`}</pre>
+              </li>
+              <li><span className="mono">DEPLOY.md</span> in the folder lists the ports, the data to back up and how to update.</li>
+            </ol>
+            <p className="field-hint">Quay keeps the file for two hours, or until another release is built. The server needs Docker with the compose plugin and the same processor type as this machine.</p>
+          </div>
+          <details className="release-log">
+            <summary>What was done</summary>
+            <pre className="code release-output" tabIndex={0}>{output}</pre>
+          </details>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 export default function ExportDialog() {
   const stack = useStore((s) => s.stack);
   const closeDialog = useStore((s) => s.closeDialog);
   const select = useStore((s) => s.select);
-  const [options, setOptions] = useState({ mode: 'production', externalizeSecrets: true, registryImages: true, logRotation: true, proxyOnly: true });
+  const [options, setOptions] = useState({ mode: 'production', externalizeSecrets: true, registryImages: true, logRotation: true, proxyOnly: true, envFiles: true });
   const [file, setFile] = useState('compose');
+  const [view, setView] = useState('files'); // files | release
   const [copied, setCopied] = useState(false);
   const production = options.mode === 'production';
 
   const built = useMemo(() => buildCompose(stack, options), [stack, options]);
   const notes = useMemo(() => buildHandoff(stack, options, built), [stack, options, built]);
-  const files = [
-    { key: 'compose', name: 'docker-compose.yml', text: built.yaml, kind: 'yaml' },
-    ...(built.env ? [
-      { key: 'example', name: '.env.example', text: built.envExample, kind: 'env' },
-      { key: 'env', name: '.env', text: built.env, kind: 'env' },
-    ] : []),
-    ...built.extraFiles.map((f) => ({ key: f.name, name: f.name, text: f.text, kind: 'text', generated: true })),
-    { key: 'notes', name: 'DEPLOY.md', text: notes, kind: 'text' },
-  ];
+  const groups = [
+    {
+      label: 'Stack',
+      files: [
+        { key: 'compose', name: 'docker-compose.yml', text: built.yaml, kind: 'yaml' },
+        ...(built.env ? [
+          { key: 'env', name: '.env', text: built.env, kind: 'env', note: 'Contains real secret values from this canvas. The zip bundle leaves it out; the USB release can carry it.' },
+          { key: 'example', name: '.env.example', text: built.envExample, kind: 'env', note: 'Lists every secret the compose file itself reads, with the values left blank. Safe to commit.' },
+        ] : []),
+      ],
+    },
+    {
+      label: 'Variables, one file per service',
+      files: built.envFiles.map((f) => ({
+        key: f.name,
+        name: f.name,
+        text: f.text,
+        kind: 'env',
+        note: f.secrets
+          ? `Read by ${f.service} when it starts. Holds ${f.secrets} secret value${f.secrets === 1 ? '' : 's'}: the zip bundle carries this file with them blanked, the USB release can carry it as shown.`
+          : `Read by ${f.service} when it starts. It holds no secret values.`,
+      })),
+    },
+    {
+      label: 'Configuration',
+      files: built.extraFiles.map((f) => ({ key: f.name, name: f.name, text: f.text, kind: 'text', note: `Written by Quay for ${f.service}. Keep it next to docker-compose.yml.` })),
+    },
+    {
+      label: 'Notes',
+      files: [{ key: 'notes', name: 'DEPLOY.md', text: notes, kind: 'text', note: 'Step-by-step notes for whoever deploys this: what to prepare, how to start it, how to check it.' }],
+    },
+  ].filter((g) => g.files.length);
+  const files = groups.flatMap((g) => g.files);
   const hasRoutes = stack.services.some((s) => (s.routes || []).some((r) => r.host && r.service && r.port));
 
   // Ask Docker Compose itself whether it accepts the file, a moment after the last change.
@@ -58,7 +240,7 @@ export default function ExportDialog() {
     let stale = false;
     setCheck({ state: 'checking' });
     const timer = setTimeout(() => {
-      api.validate(built.yaml, built.env)
+      api.validate(built.yaml, built.env, built.envFiles.map((f) => ({ name: f.name, text: f.text })))
         .then((r) => { if (!stale) setCheck(!r.available ? { state: 'unavailable' } : { state: r.ok ? 'ok' : 'bad', output: r.output }); })
         .catch(() => { if (!stale) setCheck({ state: 'unavailable' }); });
     }, 500);
@@ -66,11 +248,12 @@ export default function ExportDialog() {
       stale = true;
       clearTimeout(timer);
     };
-  }, [built.yaml, built.env]);
+  }, [built.yaml, built.env, built.envFiles]);
 
   const downloadBundle = () => {
     const entries = { 'docker-compose.yml': strToU8(built.yaml), 'DEPLOY.md': strToU8(notes) };
     if (built.envExample) entries['.env.example'] = strToU8(built.envExample);
+    if (built.envFiles.length) entries.env = Object.fromEntries(built.envFiles.map((f) => [`${f.service}.env.example`, strToU8(f.blanked)]));
     for (const f of built.extraFiles) entries[f.name] = strToU8(f.text);
     const folder = `${stack.name || 'stack'}-${options.mode}`;
     download(`${folder}.zip`, zipSync({ [folder]: entries }), 'application/zip');
@@ -89,12 +272,12 @@ export default function ExportDialog() {
   };
 
   return (
-    <Dialog title="Export docker-compose.yml" size="xl" onClose={closeDialog}>
+    <Dialog title="Export and release" size="xl" onClose={closeDialog}>
       <div className="export">
         <div className="export-side">
           <div className="segmented" role="radiogroup" aria-label="Which file to generate">
-            <button type="button" role="radio" aria-checked={production} className={production ? 'is-on' : ''} onClick={() => set({ mode: 'production' })}>For production</button>
-            <button type="button" role="radio" aria-checked={!production} className={!production ? 'is-on' : ''} onClick={() => set({ mode: 'local', externalizeSecrets: false })}>For this machine</button>
+            <button type="button" role="radio" aria-checked={production} className={production ? 'is-on' : ''} onClick={() => set({ mode: 'production', envFiles: true })}>For production</button>
+            <button type="button" role="radio" aria-checked={!production} className={!production ? 'is-on' : ''} onClick={() => { set({ mode: 'local', externalizeSecrets: false, envFiles: false }); setView('files'); }}>For this machine</button>
           </div>
           <p className="muted export-lede">
             {production
@@ -104,12 +287,16 @@ export default function ExportDialog() {
 
           <div className="options">
             <label className="check">
+              <input type="checkbox" checked={options.envFiles} onChange={(e) => set({ envFiles: e.target.checked })} />
+              <span>One env file per service<small>Each service reads its variables from env/&lt;service&gt;.env. The compose file holds no values.</small></span>
+            </label>
+            <label className="check">
               <input type="checkbox" checked={options.externalizeSecrets} onChange={(e) => set({ externalizeSecrets: e.target.checked })} />
-              <span>Keep secrets out of the file<small>Secret values move to .env; the compose file only names them.</small></span>
+              <span>Keep secrets out of the compose file<small>{options.envFiles ? 'A secret used in a start command or health check is read from .env, never written in the file.' : 'Secret values move to .env; the compose file only names them.'}</small></span>
             </label>
             <label className={`check${production ? '' : ' is-disabled'}`}>
               <input type="checkbox" disabled={!production} checked={production && options.registryImages} onChange={(e) => set({ registryImages: e.target.checked })} />
-              <span>Pull registry images instead of building<small>Uses each service's registry image, so production needs no source code.</small></span>
+              <span>Pull registry images instead of building<small>Uses each service's registry image, so production needs no source code. A USB release ships the images instead.</small></span>
             </label>
             <label className={`check${production ? '' : ' is-disabled'}`}>
               <input type="checkbox" disabled={!production} checked={production && options.logRotation} onChange={(e) => set({ logRotation: e.target.checked })} />
@@ -161,21 +348,43 @@ export default function ExportDialog() {
         </div>
 
         <div className="export-main">
-          <div className="file-bar">
-            <div className="file-tabs" role="tablist">
-              {files.map((f) => (
-                <button type="button" key={f.key} role="tab" aria-selected={current.key === f.key} className={`mono${current.key === f.key ? ' is-on' : ''}`} onClick={() => setFile(f.key)}>{f.name}</button>
-              ))}
-            </div>
-            <button type="button" className="btn" onClick={onCopy}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? 'Copied' : 'Copy'}</button>
-            <button type="button" className="btn" onClick={() => download(current.name, current.text)}><Download size={14} />Download file</button>
-            <button type="button" className="btn btn-primary" onClick={downloadBundle} title="A zip with docker-compose.yml, .env.example, DEPLOY.md and any generated files. The .env with real secrets is left out."><Package size={14} />Download handoff bundle</button>
-          </div>
-          {current.key === 'env' ? <p className="file-note">Contains the real secret values from this canvas. Send it to production through a private channel, never in the repository.</p> : null}
-          {current.generated ? <p className="file-note">Written by Quay from the service's routes. Keep it next to docker-compose.yml; it is included in the handoff bundle.</p> : null}
-          {current.key === 'notes' ? <p className="file-note">Step-by-step notes for whoever deploys this: what to prepare, how to start it, how to check it. Included in the handoff bundle.</p> : null}
-          {current.key === 'example' ? <p className="file-note">Lists every secret the stack needs, with the values left blank. Safe to commit.</p> : null}
-          <pre className="code" tabIndex={0}><code dangerouslySetInnerHTML={{ __html: html }} /></pre>
+          {view === 'release' ? (
+            <ReleasePanel stack={stack} options={options} onBack={() => setView('files')} />
+          ) : (
+            <>
+              <div className="export-view">
+                <nav className="file-list" aria-label="Files in the export">
+                  {groups.map((g) => (
+                    <div key={g.label} className="file-group">
+                      <span className="file-group-label">{g.label}</span>
+                      {g.files.map((f) => (
+                        <button type="button" key={f.key} aria-current={current.key === f.key ? 'true' : undefined} className={`mono${current.key === f.key ? ' is-on' : ''}`} onClick={() => setFile(f.key)} title={f.name}>{f.name}</button>
+                      ))}
+                    </div>
+                  ))}
+                </nav>
+                <div className="file-pane">
+                  <div className="file-pane-head">
+                    <span className="mono file-pane-name">{current.name}</span>
+                    <button type="button" className="btn btn-small" onClick={onCopy}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? 'Copied' : 'Copy'}</button>
+                    <button type="button" className="btn btn-small" onClick={() => download(current.name.split('/').pop(), current.text)}><Download size={14} />Download</button>
+                  </div>
+                  {current.note ? <p className="file-note">{current.note}</p> : null}
+                  <pre className="code" tabIndex={0}><code dangerouslySetInnerHTML={{ __html: html }} /></pre>
+                </div>
+              </div>
+              <div className="export-actions">
+                <div className="export-action">
+                  <button type="button" className="btn" onClick={downloadBundle}><Package size={15} />Download the files (.zip)</button>
+                  <span className="muted">Small. No images, secret values blanked. For a server that can pull images.</span>
+                </div>
+                <div className="export-action">
+                  <button type="button" className="btn btn-primary" disabled={!production} onClick={() => setView('release')}><HardDriveDownload size={15} />Build a USB release…</button>
+                  <span className="muted">Everything in one file, images included. For a server without internet.</span>
+                </div>
+              </div>
+            </>
+          )}
         </div>
       </div>
     </Dialog>

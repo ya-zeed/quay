@@ -6,6 +6,7 @@
 import YAML from 'yaml';
 import { blankService, detectKind, uniqueId } from './templates.js';
 import { healthCheckMismatch } from './runtime.js';
+import { ONCE_DIR, ONCE_SETUP, ONCE_VOLUME, onceProblems, onceScript, onceServiceName, onceTasks } from './once.js';
 
 export const SECRET_KEY_RE = /(PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_KEY|CREDENTIAL|DSN)/i;
 const URL_WITH_PASSWORD_RE = /:\/\/[^/\s:@]+:[^/\s@]+@/;
@@ -38,6 +39,13 @@ export const DEFAULT_EXPORT_OPTIONS = {
   // copies them into the container. No path on the Docker host is needed, so this also
   // works when Quay itself runs in a container or talks to a remote engine.
   inlineGenerated: false,
+  // When true, each service's variables go to env/<service>.env and the compose file only
+  // names that file. Secrets used elsewhere (a start command, a health check) still come
+  // from the .env next to the compose file, because only that file feeds ${NAME}.
+  envFiles: false,
+  // { serviceId: image } replaces a service's image and build with a ready image that is
+  // already on the server (loaded from a release), so nothing is pulled or built.
+  imageOverrides: null,
 };
 
 /** True when Quay writes this service's nginx configuration. */
@@ -102,7 +110,8 @@ export function buildCaddyfile(proxy) {
 function planSecrets(stack, enabled) {
   const names = new Map(); // "svcId\0KEY" -> env file variable name
   const values = new Map(); // env file variable name -> { value, usedBy: [] }
-  if (!enabled) return { names, values };
+  const used = new Set(); // names the compose file itself reads with ${NAME}
+  if (!enabled) return { names, values, used };
   const distinct = new Map();
   for (const svc of stack.services) {
     for (const e of svc.env) {
@@ -120,7 +129,7 @@ function planSecrets(stack, enabled) {
       values.get(name).usedBy.push(svc.id);
     }
   }
-  return { names, values };
+  return { names, values, used };
 }
 
 function makeResolver(stack, secrets, issues) {
@@ -143,6 +152,7 @@ function makeResolver(stack, secrets, issues) {
       const external = secrets.names.get(`${target.id}\0${key}`);
       if (external) {
         secrets.values.get(external)?.usedBy.push(svc.id);
+        secrets.used?.add(external);
         return `\${${external}}`;
       }
       if (depth > 8) {
@@ -252,7 +262,11 @@ function serviceToCompose(svc, stack, o, resolve, secrets, routed) {
   const out = {};
 
   const src = svc.source || {};
-  if (src.type === 'build') {
+  const shipped = o.imageOverrides?.[svc.id];
+  if (shipped) {
+    out.image = shipped;
+    out.pull_policy = 'never';
+  } else if (src.type === 'build') {
     const imageOnly = production && o.registryImages && src.image;
     if (src.image) out.image = src.image;
     if (!imageOnly) {
@@ -273,13 +287,31 @@ function serviceToCompose(svc, stack, o, resolve, secrets, routed) {
   if (svc.command) out.command = resolve(svc.command, svc);
   if (svc.restart) out.restart = svc.restart;
 
-  const environment = {};
-  for (const e of svc.env) {
-    if (!e.key) continue;
-    const external = secrets.names.get(`${svc.id}\0${e.key}`);
-    environment[e.key] = external ? `\${${external}}` : String(resolve(e.value ?? '', svc));
+  if (o.envFiles) {
+    // Real values, references followed to the end: an env file is read as it is written.
+    const rows = [];
+    const example = [];
+    for (const e of svc.env) {
+      if (!e.key) continue;
+      const value = quoteEnvValue(String(resolve.plain(e.value ?? '', svc)));
+      rows.push(`${e.key}=${value}`);
+      example.push(`${e.key}=${touchesSecret(byId, svc, e) ? FILL_IN : value}`);
+    }
+    if (rows.length) {
+      const name = `env/${svc.id}.env`;
+      out.env_file = [`./${name}`];
+      const head = `# Variables of ${svc.id}. Read by Docker Compose when the service starts.\n`;
+      resolve.envFiles.push({ service: svc.id, name, text: `${head}${rows.join('\n')}\n`, blanked: `${head}${example.join('\n')}\n`, secrets: example.filter((l) => l.endsWith(`=${FILL_IN}`)).length });
+    }
+  } else {
+    const environment = {};
+    for (const e of svc.env) {
+      if (!e.key) continue;
+      const external = secrets.names.get(`${svc.id}\0${e.key}`);
+      environment[e.key] = external ? `\${${external}}` : String(resolve(e.value ?? '', svc));
+    }
+    if (Object.keys(environment).length) out.environment = environment;
   }
-  if (Object.keys(environment).length) out.environment = environment;
 
   const published = [];
   const exposed = [];
@@ -441,6 +473,21 @@ function fingerprint(text) {
   return h.toString(16).padStart(8, '0');
 }
 
+/** Written where a secret value was left out. The install script refuses to start while it is there. */
+export const FILL_IN = '__FILL_IN__';
+
+/** True when a variable is a secret or its value is built from one. */
+function touchesSecret(byId, svc, e, depth = 0) {
+  if (e.secret) return true;
+  if (depth > 8 || typeof e.value !== 'string') return false;
+  for (const m of e.value.matchAll(REF_RE)) {
+    const target = m[1] ? byId.get(m[1]) : svc;
+    const entry = target?.env.find((x) => x.key === m[2]);
+    if (entry && touchesSecret(byId, target, entry, depth + 1)) return true;
+  }
+  return false;
+}
+
 function quoteEnvValue(raw) {
   const value = String(raw).replace(/\$\$/g, '$');
   if (/^[A-Za-z0-9_./:@%+=,-]*$/.test(value)) return value;
@@ -454,6 +501,9 @@ export function buildCompose(stack, options = {}) {
   const issues = [];
   const secrets = planSecrets(stack, o.externalizeSecrets);
   const resolve = makeResolver(stack, secrets, issues);
+  // Follows references to their literal values, secrets included. Used for env files.
+  resolve.plain = makeResolver(stack, { names: new Map(), values: new Map() }, issues);
+  resolve.envFiles = [];
 
   const services = {};
   const namedVolumes = { ...(stack.extraTop?.volumes || {}) };
@@ -468,6 +518,52 @@ export function buildCompose(stack, options = {}) {
     for (const v of svc.volumes) {
       if (!v.raw && v.type === 'volume' && v.source && !(v.source in namedVolumes)) namedVolumes[v.source] = {};
     }
+  }
+
+  // Run-once tasks: one small service per task, sharing its service's image, variables and storage.
+  const once = [];
+  for (const svc of stack.services) {
+    for (const task of onceTasks(svc)) {
+      const base = services[svc.id];
+      const key = onceServiceName(stack, svc, task);
+      const job = {};
+      for (const k of ['image', 'build', 'pull_policy', 'platform', 'environment', 'env_file', 'volumes', 'configs', 'secrets', 'networks', 'extra_hosts', 'user', 'working_dir', 'dns', 'logging']) {
+        if (base[k] !== undefined) job[k] = structuredClone(base[k]);
+      }
+      // Built services share one image name, so the task reuses the build instead of making its own.
+      if (job.build && !job.image) job.image = `${stack.name || 'stack'}-${svc.id}`;
+      job.entrypoint = ['sh', '-c', resolve(onceScript(svc.id, task), svc)];
+      job.restart = 'no';
+      job.volumes = [...(job.volumes || []), `${ONCE_VOLUME}:${ONCE_DIR}`];
+      job.labels = { 'quay.once': `${svc.id}/${task.name}` };
+      const ready = { [ONCE_SETUP]: { condition: 'service_completed_successfully' } };
+      if (task.when === 'after') {
+        job.depends_on = { [svc.id]: { condition: base.healthcheck && !base.healthcheck.disable ? 'service_healthy' : 'service_started' }, ...ready };
+      } else {
+        job.depends_on = { ...(base.depends_on || {}), ...ready };
+        base.depends_on = { ...(base.depends_on || {}), [key]: { condition: 'service_completed_successfully' } };
+      }
+      once.push({ key, job, service: svc.id, task: task.name, when: task.when === 'after' ? 'after' : 'before' });
+    }
+  }
+  if (once.length) {
+    for (const o1 of once) services[o1.key] = o1.job;
+    // The marker volume starts out owned by root. One root step opens it, so tasks that run
+    // as an ordinary user can leave their marker. It borrows an image the stack already has.
+    const first = once[0].job;
+    const setup = { image: first.image };
+    if (first.build) setup.build = structuredClone(first.build);
+    if (first.pull_policy) setup.pull_policy = first.pull_policy;
+    services[ONCE_SETUP] = {
+      ...setup,
+      user: '0',
+      entrypoint: ['sh', '-c', `mkdir -p ${ONCE_DIR} && chmod 1777 ${ONCE_DIR}`],
+      restart: 'no',
+      network_mode: 'none',
+      volumes: [`${ONCE_VOLUME}:${ONCE_DIR}`],
+      labels: { 'quay.once': 'setup' },
+    };
+    namedVolumes[ONCE_VOLUME] = namedVolumes[ONCE_VOLUME] || {};
   }
 
   const top = {};
@@ -487,7 +583,10 @@ export function buildCompose(stack, options = {}) {
   const header = [
     ` ${stack.name || 'stack'}: ${stack.services.length} service${stack.services.length === 1 ? '' : 's'}, ${production ? 'production' : 'local'} file generated by Quay.`,
   ];
-  if (secrets.values.size) header.push(' Secrets are read from a .env file kept next to this file. Start with: docker compose up -d');
+  // With env files, the .env next to the compose file only holds what the file itself reads.
+  const rootSecrets = [...secrets.values].filter(([name]) => !o.envFiles || secrets.used.has(name));
+  if (o.envFiles && resolve.envFiles.length) header.push(' Each service reads its variables from env/<service>.env, kept next to this file.');
+  if (rootSecrets.length) header.push(' Secrets are read from a .env file kept next to this file. Start with: docker compose up -d');
   else header.push(' Start with: docker compose up -d');
   doc.commentBefore = header.join('\n');
   doc.contents.items.forEach((pair, i) => {
@@ -501,10 +600,10 @@ export function buildCompose(stack, options = {}) {
 
   let env = '';
   let envExample = '';
-  if (secrets.values.size) {
+  if (rootSecrets.length) {
     const lines = [];
     const example = [];
-    for (const [name, info] of secrets.values) {
+    for (const [name, info] of rootSecrets) {
       const who = `# Used by ${[...new Set(info.usedBy)].join(', ')}`;
       lines.push(who, `${name}=${quoteEnvValue(info.value)}`, '');
       example.push(who, `${name}=`, '');
@@ -523,8 +622,8 @@ export function buildCompose(stack, options = {}) {
   });
   const order = { error: 0, warn: 1, info: 2 };
   unique.sort((a, b) => order[a.level] - order[b.level]);
-  const secretList = [...secrets.values].map(([name, info]) => ({ name, usedBy: [...new Set(info.usedBy)] }));
-  return { yaml, env, envExample, issues: unique, secrets: secretList, composed: top, extraFiles };
+  const secretList = rootSecrets.map(([name, info]) => ({ name, usedBy: [...new Set(info.usedBy)] }));
+  return { yaml, env, envExample, issues: unique, secrets: secretList, composed: top, extraFiles, envFiles: resolve.envFiles, once };
 }
 
 /** Checks worth fixing before the file goes to a production team. */
@@ -549,7 +648,11 @@ export function lintStack(stack, options = {}) {
         add('warn', svc.id, `NanoMDM reads its CA certificate from ${ca[1]} and stops at start when that file is missing. Paste the certificate under Manage, or make sure the folder mounted there holds it.`);
       }
     }
-    if (src.type === 'image' || !src.type) {
+    for (const problem of onceProblems(svc)) add('error', svc.id, problem);
+    if (onceTasks(svc).length && svc.kind === 'nanomdm') add('warn', svc.id, 'Run-once tasks need a shell in the image, and the NanoMDM image has none. The task will fail to start.');
+    if (o.imageOverrides?.[svc.id]) {
+      // The image travels with the release; nothing to pull, pin or build.
+    } else if (src.type === 'image' || !src.type) {
       if (!src.image) add('error', svc.id, 'No image is set.');
       else if (!/@sha256:/.test(src.image)) {
         const tag = src.image.split('/').pop().split(':')[1];
