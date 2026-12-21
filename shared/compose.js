@@ -34,6 +34,10 @@ export const DEFAULT_EXPORT_OPTIONS = {
   logRotation: true,
   proxyOnly: true, // in production, services behind the HTTPS proxy stop publishing their own port
   generatedDir: '', // when set, generated files (the Caddyfile) are mounted from this folder
+  // When true, generated files travel inside the compose file as inline configs and Docker
+  // copies them into the container. No path on the Docker host is needed, so this also
+  // works when Quay itself runs in a container or talks to a remote engine.
+  inlineGenerated: false,
 };
 
 /** True when Quay writes this service's nginx configuration. */
@@ -41,6 +45,9 @@ const isNginx = (svc) => svc.kind === 'nginx' || (svc.volumes || []).some((v) =>
 
 // nginx can answer for every domain, so its routes may leave the domain empty.
 const validRoutes = (svc) => (svc.routes || []).filter((r) => r.service && r.port && (r.host || isNginx(svc)));
+
+/** The compose config name an inlined generated file gets. */
+const inlineConfigName = (fileName) => `quay-${fileName.replace(/[^A-Za-z0-9_-]+/g, '-')}`;
 
 /** The file name a generated configuration gets. A second service using the same kind of file gets its own. */
 function generatedFileName(stack, svc, v) {
@@ -285,9 +292,13 @@ function serviceToCompose(svc, stack, o, resolve, secrets, routed) {
   if (exposed.length) out.expose = [...new Set(exposed)];
 
   const volumes = [];
+  const inlined = [];
   for (const v of svc.volumes) {
     if (v.raw) volumes.push(v.raw);
     else if (!v.target) continue;
+    else if (v.generated && o.inlineGenerated && generatedText(svc, v) !== null) {
+      inlined.push({ source: inlineConfigName(generatedFileName(stack, svc, v)), target: v.target, mode: 0o444 });
+    }
     else if (v.generated) {
       const name = generatedFileName(stack, svc, v);
       const from = o.generatedDir ? `${o.generatedDir.replace(/\/+$/, '')}/${name}` : name === v.generated && v.source ? v.source : `./${name}`;
@@ -338,10 +349,11 @@ function serviceToCompose(svc, stack, o, resolve, secrets, routed) {
   }
 
   const done = { ...out, ...extra };
+  if (inlined.length) done.configs = [...(Array.isArray(extra.configs) ? extra.configs : []), ...inlined];
   // A bind-mounted file can change without compose noticing. When Quay deploys, a label
   // carrying the file's fingerprint makes compose recreate the container, so edited routes
   // take effect on the next deploy.
-  if (o.generatedDir) {
+  if (o.generatedDir || o.inlineGenerated) {
     const mark = configFingerprint(svc);
     if (mark) {
       if (Array.isArray(done.labels)) done.labels = [...done.labels, `quay.config=${mark}`];
@@ -404,6 +416,8 @@ exec mosquitto -c /mosquitto/config/mosquitto.conf
 
 /** The text of a generated configuration file, or null when the kind is unknown. */
 function generatedText(svc, v) {
+  // A file whose text was pasted into Quay, such as a CA certificate.
+  if (typeof v.content === 'string') return v.content;
   if (v.generated === 'Caddyfile') return buildCaddyfile(svc);
   if (v.generated === 'nginx.conf') return buildNginxConf(svc);
   if (v.generated === 'mosquitto.conf') return buildMosquittoConf(svc);
@@ -463,6 +477,11 @@ export function buildCompose(stack, options = {}) {
   for (const [k, v] of Object.entries(stack.extraTop || {})) {
     if (k !== 'volumes') top[k] = v;
   }
+  if (o.inlineGenerated && extraFiles.length) {
+    // Compose reads $ in the content as a variable, so every $ is doubled.
+    const inline = Object.fromEntries(extraFiles.map((f) => [inlineConfigName(f.name), { content: f.text.replace(/\$/g, '$$$$') }]));
+    top.configs = { ...(top.configs || {}), ...inline };
+  }
 
   const doc = new YAML.Document(top);
   const header = [
@@ -519,6 +538,12 @@ export function lintStack(stack, options = {}) {
 
   for (const svc of stack.services) {
     const src = svc.source || {};
+    if (svc.kind === 'nanomdm') {
+      const ca = /(?:^|\s)-ca[= ]+(\S+)/.exec(svc.command || '');
+      if (ca && !svc.volumes.some((v) => v.generated && typeof v.content === 'string' && v.target === ca[1])) {
+        add('warn', svc.id, `NanoMDM reads its CA certificate from ${ca[1]} and stops at start when that file is missing. Paste the certificate under Manage, or make sure the folder mounted there holds it.`);
+      }
+    }
     if (src.type === 'image' || !src.type) {
       if (!src.image) add('error', svc.id, 'No image is set.');
       else if (!/@sha256:/.test(src.image)) {

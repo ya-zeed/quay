@@ -20,6 +20,16 @@ for services that build from source or mount relative folders, mount your projec
 folder at the same path it has on the host (see the comment in `docker-compose.yml`).
 Importing, monitoring, logs and export need no extra mounts.
 
+Files that Quay writes itself (`nginx.conf`, `mosquitto.conf`, the Caddyfile, a pasted
+certificate) need no folder either: Quay puts their text inside the compose file it
+deploys and Docker copies them into the container. This needs Docker Compose 2.23.1 or
+newer, which the Quay image has.
+
+**NanoMDM's CA certificate.** NanoMDM stops at start when its `-ca` file is missing.
+Under the NanoMDM service's **Manage** tab, paste the certificate, or take it from a
+running step-ca on the same canvas with one click. Quay delivers it to the path the
+start command reads and adds it to the handoff bundle as `nanomdm-ca.pem`.
+
 ### With Node.js
 
 Needs Node.js 20 or newer, and Docker running for live status (the canvas and the

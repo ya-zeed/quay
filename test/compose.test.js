@@ -482,3 +482,38 @@ test('an edited health check counts as a difference from the running container',
   // No check on the canvas means the image's own check applies, which is not a difference.
   assert.deepEqual(findDrift({ image: 'redis:7-alpine' }, actual, {}), []);
 });
+
+test('deploy can carry generated files inside the compose file instead of mounting them', async () => {
+  const { createService } = await import('../shared/templates.js');
+  const stack = { version: 1, name: 'inline', services: [], extraTop: {} };
+  const mqtt = createService('mqtt', []);
+  const nginx = createService('nginx', [mqtt.id]);
+  stack.services.push(mqtt, nginx);
+
+  const built = buildCompose(stack, { mode: 'local', externalizeSecrets: false, inlineGenerated: true });
+  const doc = YAML.parse(built.yaml);
+  const svc = doc.services[mqtt.id];
+  // No generated file is mounted from a path on the Docker host.
+  for (const v of [...(svc.volumes || []), ...(doc.services[nginx.id].volumes || [])]) {
+    assert.ok(!/mosquitto\.conf|quay-start\.sh|nginx\.conf/.test(v), v);
+  }
+  const targets = svc.configs.map((c) => c.target).sort();
+  assert.deepEqual(targets, ['/mosquitto/config/mosquitto.conf', '/mosquitto/quay-start.sh']);
+  assert.equal(doc.services[nginx.id].configs.length, 1);
+  for (const c of [...svc.configs, ...doc.services[nginx.id].configs]) assert.ok(doc.configs[c.source].content.length > 0);
+
+  // Every $ is doubled so compose hands the text over unchanged.
+  const start = built.extraFiles.find((f) => f.name === 'mosquitto-start.sh');
+  const ref = svc.configs.find((c) => c.target === '/mosquitto/quay-start.sh');
+  assert.ok(start.text.includes('$'));
+  assert.equal(doc.configs[ref.source].content.replace(/\$\$/g, '$'), start.text);
+  assert.ok(!/(^|[^$])\$([^$]|$)/.test(doc.configs[ref.source].content));
+
+  // An edited file still forces a new container.
+  assert.match(svc.labels['quay.config'], /^[0-9a-f]{8}$/);
+
+  // The handoff file is unchanged: files next to docker-compose.yml.
+  const prod = YAML.parse(buildCompose(stack).yaml);
+  assert.equal(prod.configs, undefined);
+  assert.ok(prod.services[mqtt.id].volumes.some((v) => v.startsWith('./mosquitto.conf:')));
+});

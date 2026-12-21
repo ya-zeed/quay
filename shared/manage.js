@@ -51,7 +51,7 @@ export const ADMIN_LOGINS = {
   keycloak: { user: 'KC_BOOTSTRAP_ADMIN_USERNAME', password: 'KC_BOOTSTRAP_ADMIN_PASSWORD' },
 };
 
-export const canManage = (kind) => Boolean(ADMIN_LOGINS[kind]) || kind === 'nestjs' || kind === 'node';
+export const canManage = (kind) => Boolean(ADMIN_LOGINS[kind]) || kind === 'nestjs' || kind === 'node' || kind === 'nanomdm';
 
 // A password Quay writes into a URL or a start command has to survive both unquoted.
 export const SAFE_PASSWORD = /^[A-Za-z0-9._~-]{4,128}$/;
@@ -335,4 +335,49 @@ export function sendTelemetryTo(stack, appId, collectorId) {
     const current = Array.isArray(mine) ? mine : mine && typeof mine === 'object' ? Object.keys(mine) : ['default'];
     app.extra = { ...(app.extra || {}), networks: [...new Set([...current, ...names])] };
   }
+}
+
+// ---- NanoMDM's CA certificate -------------------------------------------------------------
+
+const NANO_CA_FLAG = /(?:^|\s)-ca[= ]+(\S+)/;
+
+/** Where NanoMDM's start command reads its CA certificate from. */
+export function nanoCaPath(svc) {
+  const m = NANO_CA_FLAG.exec(svc.command || '');
+  return m ? m[1] : '/app/certs/ca.pem';
+}
+
+/** The CA certificate pasted into Quay for this NanoMDM, or ''. */
+export function nanoCa(svc) {
+  const target = nanoCaPath(svc);
+  const v = (svc.volumes || []).find((x) => x.generated && typeof x.content === 'string' && x.target === target);
+  return v ? v.content : '';
+}
+
+/** The certificate blocks inside a pasted text, one string each. */
+export const pemCertificates = (text) => String(text || '').match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) || [];
+
+/**
+ * Stores the CA certificate on the canvas and delivers it as a file at the path the start
+ * command reads. A folder mounted over that place would hide the file, so that mount goes;
+ * the names of removed mounts are returned.
+ */
+export function setNanoCa(svc, pem) {
+  const blocks = pemCertificates(pem);
+  if (!blocks.length) throw new Error('Paste the certificate as text, from "-----BEGIN CERTIFICATE-----" to "-----END CERTIFICATE-----".');
+  const target = nanoCaPath(svc);
+  const covers = (v) => !v.raw && v.target && (v.target === target || target.startsWith(`${v.target.replace(/\/+$/, '')}/`));
+  const removed = (svc.volumes || []).filter((v) => covers(v) && typeof v.content !== 'string');
+  for (const v of removed) {
+    if (v.target === target) continue;
+    const prefix = `${v.target.replace(/\/+$/, '')}/`;
+    const others = (svc.command || '').split(/\s+/).filter((word) => word.startsWith(prefix) && word !== target);
+    if (others.length) {
+      throw new Error(`The start command also reads ${others.join(', ')} from the folder mounted at ${v.target}. Keep that folder and put the certificate in it, or change the -ca path first.`);
+    }
+  }
+  svc.volumes = (svc.volumes || []).filter((v) => !covers(v));
+  svc.volumes.push({ type: 'bind', source: './nanomdm-ca.pem', target, readOnly: true, generated: 'nanomdm-ca.pem', content: `${blocks.join('\n')}\n` });
+  if (!NANO_CA_FLAG.test(svc.command || '')) svc.command = `-ca ${target} ${svc.command || ''}`.trim();
+  return removed.map((v) => v.source || v.target);
 }

@@ -170,3 +170,37 @@ test("SigNoz's generated compose file imports with its parts recognised, and an 
   assert.equal(api.env.filter((e) => e.key.startsWith('OBSERVE_APP_')).length, 2);
   assert.ok(api.env.filter((e) => e.key.startsWith('OBSERVE_APP_')).every((e) => e.secret));
 });
+
+test('NanoMDM gets its CA certificate as a file from the canvas', async () => {
+  const { createService } = await import('../shared/templates.js');
+  const { nanoCa, nanoCaPath, setNanoCa } = await import('../shared/manage.js');
+  const { buildCompose } = await import('../shared/compose.js');
+  const YAML = (await import('yaml')).default;
+  const pem = '-----BEGIN CERTIFICATE-----\nMIIBroot\n-----END CERTIFICATE-----';
+  const nano = createService('nanomdm', []);
+  const stack = { version: 1, name: 'mdm', services: [nano], extraTop: {} };
+  assert.equal(nanoCaPath(nano), '/app/certs/ca.pem');
+  assert.ok(buildCompose(stack).issues.some((i) => i.service === nano.id && /CA certificate/.test(i.message)));
+
+  assert.throws(() => setNanoCa(nano, 'not a certificate'), /BEGIN CERTIFICATE/);
+  const removed = setNanoCa(nano, `junk before\n${pem}\n${pem}\n`);
+  assert.deepEqual(removed, ['./nanomdm/certs']);
+  assert.equal(nanoCa(nano), `${pem}\n${pem}\n`);
+  assert.ok(!nano.volumes.some((v) => v.target === '/app/certs'));
+  assert.ok(!buildCompose(stack).issues.some((i) => /CA certificate/.test(i.message)));
+
+  // Deploy: inside the compose file. Handoff: a file next to docker-compose.yml.
+  const local = YAML.parse(buildCompose(stack, { mode: 'local', externalizeSecrets: false, inlineGenerated: true }).yaml);
+  const ref = local.services[nano.id].configs.find((c) => c.target === '/app/certs/ca.pem');
+  assert.equal(local.configs[ref.source].content, `${pem}\n${pem}\n`);
+  const prod = buildCompose(stack);
+  assert.ok(YAML.parse(prod.yaml).services[nano.id].volumes.includes('./nanomdm-ca.pem:/app/certs/ca.pem:ro'));
+  assert.equal(prod.extraFiles.find((f) => f.name === 'nanomdm-ca.pem').text, `${pem}\n${pem}\n`);
+
+  // Saving again replaces the file; a folder the command still reads from is kept.
+  setNanoCa(nano, pem);
+  assert.equal(nano.volumes.filter((v) => v.target === '/app/certs/ca.pem').length, 1);
+  const other = createService('nanomdm', []);
+  other.command += ' -intermediate /app/certs/int.pem';
+  assert.throws(() => setNanoCa(other, pem), /also reads \/app\/certs\/int\.pem/);
+});

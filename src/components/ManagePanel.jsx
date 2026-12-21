@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Copy, Dices, Download, Eye, EyeOff, Link2, Lock, Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
 import {
   ADMIN_LOGINS, LOGINS, SAFE_PASSWORD, SAFE_PASSWORD_HINT, addObserveKeys, clearMqttTls, clearRedisPassword, collectorsOn, connectService, connectionFor, expand,
-  hasObserveKeys, manageMqtt, mqttCertificate, mqttManaged, mqttSettings, mqttUsers, redisHasPassword, removeMqttUser, sendTelemetryTo, setMqttPlain, setMqttTls,
-  setMqttUser, setRedisPassword, valueOf,
+  hasObserveKeys, manageMqtt, mqttCertificate, mqttManaged, mqttSettings, mqttUsers, nanoCa, nanoCaPath, pemCertificates, redisHasPassword, removeMqttUser, sendTelemetryTo,
+  setMqttPlain, setMqttTls, setMqttUser, setNanoCa, setRedisPassword, valueOf,
 } from '../../shared/manage.js';
 import { isUp, statusOf } from '../../shared/runtime.js';
 import { api } from '../api.js';
@@ -465,6 +465,94 @@ function MqttEncryption({ svc }) {
   );
 }
 
+/** NanoMDM: the CA certificate it checks device certificates against, kept on the canvas. */
+function NanoCa({ svc }) {
+  const updateService = useStore((s) => s.updateService);
+  const notify = useStore((s) => s.notify);
+  const stack = useStore((s) => s.stack);
+  const matched = useStore((s) => s.matched);
+  const stored = nanoCa(svc);
+  const where = nanoCaPath(svc);
+  const [text, setText] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [facts, setFacts] = useState(null);
+  const count = pemCertificates(stored).length;
+  // A step-ca on this canvas that is running can hand over its own certificates.
+  const authority = stack.services.find((s) => s.kind === 'step-ca' && matched[s.id]?.state === 'running');
+
+  useEffect(() => {
+    let alive = true;
+    setFacts(null);
+    const first = pemCertificates(stored)[0];
+    if (first) api.inspectCertificate(first).then((f) => alive && setFacts(f)).catch(() => {});
+    return () => { alive = false; };
+  }, [stored]);
+
+  const save = (pem, from) => {
+    try {
+      let removed = [];
+      const blocks = pemCertificates(pem).length;
+      if (!blocks) throw new Error('Paste the certificate as text, from "-----BEGIN CERTIFICATE-----" to "-----END CERTIFICATE-----".');
+      updateService(svc.id, (s) => { removed = setNanoCa(s, pem); });
+      setText('');
+      setEditing(false);
+      notify(`Saved ${blocks} certificate${blocks === 1 ? '' : 's'}${from ? ` from ${from}` : ''}.${removed.length ? ` The folder mount ${removed.join(', ')} is replaced by this file.` : ''} Redeploy ${svc.id} to apply.`, 'ok');
+    } catch (err) {
+      notify(err.message, 'bad');
+    }
+  };
+  const fromAuthority = async () => {
+    setBusy(true);
+    try {
+      const got = await api.manageInfo(matched[authority.id].id, 'step-ca');
+      save(got.certificates, authority.id);
+    } catch (err) {
+      notify(err.message, 'bad');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section>
+      <h3>CA certificate</h3>
+      {stored ? (
+        <p className="muted">
+          <Lock size={13} className="inline-icon" />Quay delivers {count === 1 ? 'one certificate' : `${count} certificates`} to <span className="mono">{where}</span>.
+          {facts ? ` The first is ${facts.names[0] || facts.issuer || 'unnamed'} and ends on ${facts.expires.slice(0, 10)} (${facts.daysLeft} days).` : ''}
+        </p>
+      ) : (
+        <p className="muted">
+          NanoMDM reads its CA certificate from <span className="mono">{where}</span> and stops at start when the file is missing.
+          It only accepts devices whose identity certificate was issued by this CA, usually your SCEP or step-ca authority.
+        </p>
+      )}
+      <div className="btn-row">
+        {!editing ? <button type="button" className={`btn${stored ? '' : ' btn-primary'}`} onClick={() => setEditing(true)}>{stored ? 'Replace the certificate' : 'Paste the certificate'}</button> : null}
+        {authority ? <button type="button" className="btn" disabled={busy} onClick={fromAuthority}>Use the certificates of {authority.id}</button> : null}
+        {stored ? <button type="button" className="btn" onClick={() => download(`${svc.id}-ca.pem`, stored, 'application/x-pem-file')}><Download size={14} />Download</button> : null}
+      </div>
+      {editing ? (
+        <div className="own-cert">
+          <label className="field">
+            <span className="field-label">CA certificate (PEM; add intermediate certificates after it)</span>
+            <textarea className="input mono" rows={6} value={text} onChange={(e) => setText(e.target.value)} placeholder="-----BEGIN CERTIFICATE-----" spellCheck={false} />
+          </label>
+          <div className="btn-row">
+            <button type="button" className="btn btn-primary" disabled={!text.trim()} onClick={() => save(text)}><Save size={14} />Save certificate</button>
+            <button type="button" className="btn" onClick={() => { setEditing(false); setText(''); }}>Cancel</button>
+          </div>
+        </div>
+      ) : null}
+      <p className="field-hint">
+        The certificate is kept on the canvas and handed to Docker with the deploy, so no folder on the server is needed.
+        The handoff bundle carries it as <span className="mono">nanomdm-ca.pem</span>.
+      </p>
+    </section>
+  );
+}
+
 /** MQTT: who may connect, set on the canvas and written into the broker's configuration. */
 function MqttAdmin({ svc }) {
   const updateService = useStore((s) => s.updateService);
@@ -741,6 +829,7 @@ export default function ManagePanel({ svc, container }) {
       {app ? <Observability svc={svc} /> : null}
       {svc.kind === 'redis' ? <RedisAdmin svc={svc} container={container} running={running} /> : null}
       {svc.kind === 'mqtt' ? <MqttAdmin svc={svc} /> : null}
+      {svc.kind === 'nanomdm' ? <NanoCa svc={svc} /> : null}
       {ADMIN_LOGINS[svc.kind] && svc.kind !== 'redis' ? <Login svc={svc} deployed={Boolean(container)} /> : null}
       {sql && running ? <SqlAdmin svc={svc} container={container} onLogin={(c) => setCreated((list) => [...list.filter((x) => x.user !== c.user), c])} /> : null}
       {sql && !running ? (

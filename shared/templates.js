@@ -140,7 +140,7 @@ const TEMPLATES = {
     probes: [probe('https', 9000, '/health')],
   }),
   nanomdm: () => ({
-    source: { type: 'image', image: 'ghcr.io/micromdm/nanomdm:v0.8.0', context: '', dockerfile: '', target: '' },
+    source: { type: 'image', image: 'ghcr.io/micromdm/nanomdm:0.8.0', context: '', dockerfile: '', target: '' },
     command: '-ca /app/certs/ca.pem -api ${{NANOMDM_API_KEY}} -storage pgsql -storage-dsn ${{NANOMDM_STORAGE_DSN}} -listen :9000',
     env: [
       env('NANOMDM_API_KEY', 'change-me', true),

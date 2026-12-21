@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildCompose, configFingerprint } from '../shared/compose.js';
 import { findDrift } from '../shared/drift.js';
@@ -344,6 +344,22 @@ app.post('/api/validate', wrap(async (req, res) => {
 
 const NAME_OK = /^[a-z0-9][a-z0-9_-]*$/;
 
+let inlineConfigsOk = null;
+/**
+ * True when the docker compose on this machine can carry a file's text inside the compose
+ * file (configs with `content`, Compose 2.23.1 and newer). Asked once.
+ */
+function composeInlinesConfigs() {
+  if (inlineConfigsOk !== null) return Promise.resolve(inlineConfigsOk);
+  return new Promise((resolve) => {
+    execFile('docker', ['compose', 'version', '--short'], { timeout: 10000 }, (err, stdout) => {
+      const m = err ? null : /(\d+)\.(\d+)\.(\d+)/.exec(String(stdout));
+      inlineConfigsOk = Boolean(m) && (Number(m[1]) > 2 || (Number(m[1]) === 2 && (Number(m[2]) > 23 || (Number(m[2]) === 23 && Number(m[3]) >= 1))));
+      resolve(inlineConfigsOk);
+    });
+  });
+}
+
 /** Streams a docker compose command's output to the response, ending with "[exit N]". */
 function streamCompose(res, args, cwd) {
   const info = dockerInfo();
@@ -387,7 +403,17 @@ app.post('/api/deploy', wrap(async (req, res) => {
   if (!(await requireDocker(res))) return;
   const dir = path.join(deployDir, stack.name);
   fs.mkdirSync(dir, { recursive: true });
-  const built = buildCompose(stack, { mode: 'local', externalizeSecrets: false, registryImages: false, logRotation: false, generatedDir: dir });
+  // Generated files (nginx.conf, mosquitto.conf, the Caddyfile) go inside the compose file
+  // when this Compose can do that. Mounting them from Quay's folder only works when Quay
+  // and the Docker Engine see the same disk, which is not the case when Quay runs in a
+  // container: Docker then makes an empty folder on the host and the container fails to start.
+  const inline = await composeInlinesConfigs();
+  const generated = inline ? { inlineGenerated: true } : { generatedDir: dir };
+  const built = buildCompose(stack, { mode: 'local', externalizeSecrets: false, registryImages: false, logRotation: false, ...generated });
+  if (!inline && IN_DOCKER && built.extraFiles.length) {
+    res.status(400).json({ error: 'The docker compose in this Quay container is older than 2.23.1 and cannot deliver generated configuration files. Rebuild the Quay image: docker compose up -d --build' });
+    return;
+  }
   const errors = built.issues.filter((i) => i.level === 'error');
   if (errors.length) {
     res.status(400).json({ error: errors.map((e) => `${e.service}: ${e.message}`).join('\n') });

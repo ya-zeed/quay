@@ -279,7 +279,20 @@ const redis = {
   },
 };
 
-const ENGINES = { postgres, mysql, mariadb: mysql, redis };
+// step-ca keeps its public certificates in its data folder. Reading them lets NanoMDM
+// trust the devices step-ca issues certificates to. Only the public files are read.
+const stepCa = {
+  async info(container) {
+    const out = await run(container, { cmd: ['sh', '-c', 'cat "$STEPPATH/certs/root_ca.crt" "$STEPPATH/certs/intermediate_ca.crt" 2>/dev/null || cat /home/step/certs/root_ca.crt /home/step/certs/intermediate_ca.crt'] });
+    if (out.code !== 0 || !/-----BEGIN CERTIFICATE-----/.test(out.stdout)) throw refuse('step-ca has not written its certificates yet. Wait until it has started once, then try again.');
+    return { certificates: out.stdout };
+  },
+  async act() {
+    throw refuse('step-ca has nothing to change from here.');
+  },
+};
+
+const ENGINES = { postgres, mysql, mariadb: mysql, redis, 'step-ca': stepCa };
 
 export async function manageInfo(containerId, kind) {
   const engine = ENGINES[kind];
