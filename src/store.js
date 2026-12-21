@@ -20,6 +20,9 @@ const readAlertsPref = () => {
 };
 
 // Compares each service's state with the previous poll and words what changed.
+/** Docker's error when a container mounts a host file or folder that is missing or of the wrong kind. */
+export const staleMount = (message) => /error mounting|mount a directory onto a file|bind source path does not exist/i.test(String(message || ''));
+
 function describeChanges(stack, prev, next, matched, pending) {
   const out = [];
   for (const svc of stack.services) {
@@ -482,7 +485,12 @@ export const useStore = create((set, get) => {
         await api.action(container.id, action);
         await get().poll();
       } catch (err) {
-        notify(`${serviceId}: ${err.message}`, 'bad');
+        // A container whose mount Docker cannot find fails the same way on every start:
+        // the mount is part of the container. Only a deploy, which recreates it, helps.
+        if (staleMount(err.message)) {
+          notify(`${serviceId} cannot start: its container mounts a file that Docker cannot find, and starting it again will not change that. Deploy it to recreate the container.`, 'bad');
+          set({ dialog: { type: 'deploy', services: [serviceId] } });
+        } else notify(`${serviceId}: ${err.message}`, 'bad');
       } finally {
         set((s) => {
           const pending = { ...s.pending };
