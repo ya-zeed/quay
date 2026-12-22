@@ -2,8 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useReactFlow } from '@xyflow/react';
 import {
   ArrowLeft, Check, ChevronRight, Columns3, Copy, CopyPlus, KeyRound, Download, ExternalLink, FileDown, HardDrive, LayoutGrid, Maximize, Play, Plus, Redo2, Rocket,
-  RotateCw, ScrollText, Settings2, SlidersHorizontal, Square, SquareTerminal, Trash2, Undo2, Unlink, PanelRight,
-} from 'lucide-react';
+  RotateCw, ScrollText, Settings2, SlidersHorizontal, Square, SquareTerminal, Trash2, Undo2, Unlink, PanelRight, BookmarkPlus } from 'lucide-react';
 import { KINDS } from '../../shared/templates.js';
 import { isUp, statusOf } from '../../shared/runtime.js';
 import { TIERS, tierOf } from '../../shared/tiers.js';
@@ -48,6 +47,7 @@ function useItems(menu, view, setView) {
       ...(open ? [{ label: `Open localhost:${open.host}`, icon: ExternalLink, disabled: !up, onSelect: () => window.open(`http://localhost:${open.host}`, '_blank', 'noreferrer') }] : []),
       SEP,
       { label: 'Duplicate', icon: CopyPlus, hint: `${modKey()}D`, onSelect: () => s.duplicateService(svc.id) },
+      { label: 'Save as a template…', icon: BookmarkPlus, onSelect: () => s.openDialog({ type: 'template-save', service: svc.id }) },
       { label: 'Copy name', icon: Copy, onSelect: async () => { if (await copyText(svc.id)) s.notify(`Copied “${svc.id}”.`); } },
       // With the tier view on, a service can be sent to another tier from here.
       ...(s.stack.layout === 'tiers'
@@ -87,6 +87,7 @@ function useItems(menu, view, setView) {
     { label: 'Add service…', icon: Plus, onSelect: () => s.openDialog({ type: 'add', point }) },
     { label: 'Add from an image on this machine…', icon: HardDrive, disabled: !connected, onSelect: () => s.openDialog({ type: 'images', point }) },
     { label: 'Import…', icon: FileDown, onSelect: () => s.openDialog({ type: 'import' }) },
+    { label: 'Docker on this machine…', icon: HardDrive, onSelect: () => s.openDialog({ type: 'engine' }) },
     SEP,
     { label: 'Tidy up', icon: LayoutGrid, onSelect: () => s.arrange() },
     { label: 'Three-tier view', icon: s.stack.layout === 'tiers' ? Check : Columns3, onSelect: () => s.setTiers(s.stack.layout !== 'tiers') },

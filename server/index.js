@@ -35,6 +35,8 @@ import { clearOldReleases, prepareRelease, sendRelease } from './release.js';
 import { onceServiceName, onceTasks } from '../shared/once.js';
 import { attachTerminal } from './terminal.js';
 import { createStackStore, newStackId, StackError } from './stacks.js';
+import { createLibrary } from './library.js';
+import { cleanup, cleanupPreview, engineOverview, guardSelf, imageUpdates, listNetworks, selfId, listVolumes, removeImage, removeNetwork, removeVolume } from './engine.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dataDir = process.env.QUAY_DATA_DIR || path.join(root, 'data');
@@ -61,6 +63,8 @@ fs.mkdirSync(dataDir, { recursive: true });
 
 // Every canvas is its own file under <data>/stacks.
 const stacks = createStackStore(dataDir);
+// The user's own service templates, and the backup of everything above.
+const library = createLibrary(dataDir, stacks);
 
 // ---- who may talk to the API ----------------------------------------------------------------
 
@@ -100,7 +104,7 @@ app.use('/api', (req, res, next) => {
   }
   next();
 });
-app.use(express.json({ limit: '4mb' }));
+app.use(express.json({ limit: '16mb' }));
 
 const wrap = (fn) => (req, res) => {
   Promise.resolve(fn(req, res)).catch((err) => {
@@ -155,7 +159,7 @@ app.delete('/api/stacks/:id', wrap(async (req, res) => {
 // ---- live state -----------------------------------------------------------------------------
 
 app.get('/api/runtime', wrap(async (_req, res) => {
-  res.json({ ...(await getRuntime()), host: { inDocker: IN_DOCKER, login: auth.enabled } });
+  res.json({ ...(await getRuntime()), host: { inDocker: IN_DOCKER, login: auth.enabled, selfId: selfId() } });
 }));
 
 // Tells the page the moment a container changes state, so it does not wait for the next poll.
@@ -261,12 +265,18 @@ app.post('/api/containers/:id/manage/:kind', wrap(async (req, res) => {
   res.json(result);
 }));
 
+app.get('/api/containers/:id/inspect', wrap(async (req, res) => {
+  res.json(await inspectContainer(req.params.id));
+}));
+
 app.post('/api/containers/:id/:action', wrap(async (req, res) => {
+  guardSelf(req.params.id, req.params.action);
   await containerAction(req.params.id, req.params.action);
   res.json({ ok: true });
 }));
 
 app.delete('/api/containers/:id', wrap(async (req, res) => {
+  guardSelf(req.params.id, 'remove');
   await removeContainer(req.params.id);
   res.json({ ok: true });
 }));
@@ -300,6 +310,79 @@ app.get('/api/containers/:id/logs', wrap(async (req, res) => {
 
 app.get('/api/import/docker', wrap(async (_req, res) => {
   res.json({ containers: await importFromDocker() });
+}));
+
+// ---- the whole Docker Engine ----------------------------------------------------------------
+// Everything on this machine, whichever stack made it.
+
+app.get('/api/engine', wrap(async (_req, res) => {
+  res.json(await engineOverview());
+}));
+
+app.get('/api/engine/volumes', wrap(async (_req, res) => {
+  res.json(await listVolumes());
+}));
+app.delete('/api/engine/volumes/:name', wrap(async (req, res) => {
+  await removeVolume(req.params.name);
+  res.json({ ok: true });
+}));
+
+app.get('/api/engine/networks', wrap(async (_req, res) => {
+  res.json(await listNetworks());
+}));
+app.delete('/api/engine/networks/:id', wrap(async (req, res) => {
+  await removeNetwork(req.params.id);
+  res.json({ ok: true });
+}));
+
+app.post('/api/engine/images/remove', wrap(async (req, res) => {
+  const ref = String(req.body?.ref || '');
+  if (!ref) {
+    res.status(400).json({ error: 'Name the image to remove.' });
+    return;
+  }
+  await removeImage(ref);
+  res.json({ ok: true });
+}));
+
+// Asks the registries whether the tags moved. Only on request: see server/engine.js.
+app.post('/api/engine/images/updates', wrap(async (req, res) => {
+  res.json(await imageUpdates(Array.isArray(req.body?.refs) ? req.body.refs : []));
+}));
+
+app.get('/api/engine/cleanup', wrap(async (_req, res) => {
+  res.json(await cleanupPreview());
+}));
+app.post('/api/engine/cleanup', wrap(async (req, res) => {
+  const b = req.body || {};
+  const done = await cleanup({ containers: b.containers === true, dangling: b.dangling === true, unusedImages: b.unusedImages === true, networks: b.networks === true, buildCache: b.buildCache === true });
+  dropChecks();
+  res.json(done);
+}));
+
+// ---- the user's own templates and the backup --------------------------------------------------
+
+app.get('/api/templates', wrap(async (_req, res) => {
+  res.json({ templates: library.templates() });
+}));
+app.post('/api/templates', wrap(async (req, res) => {
+  res.json({ template: library.saveTemplate(req.body || {}) });
+}));
+app.delete('/api/templates/:id', wrap(async (req, res) => {
+  library.removeTemplate(req.params.id);
+  res.json({ ok: true });
+}));
+
+app.get('/api/backup', wrap(async (_req, res) => {
+  const day = new Date().toISOString().slice(0, 10);
+  res.setHeader('Content-Disposition', `attachment; filename="quay-backup-${day}.json"`);
+  res.type('application/json').send(JSON.stringify(library.backup(), null, 2));
+}));
+app.post('/api/restore', wrap(async (req, res) => {
+  const { backup, only, templates } = req.body || {};
+  const done = library.restore(backup, { only, templates: templates !== false });
+  dropChecks();
+  res.json(done);
 }));
 
 // ---- running docker compose -----------------------------------------------------------------

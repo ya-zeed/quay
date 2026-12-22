@@ -144,6 +144,28 @@ Windows). Set `DOCKER_HOST` to point it somewhere else.
   image Docker already has, with size, age and what uses it. Adding one fills in the
   ports and volumes the image declares. The same list sets the image of an existing
   service from its settings.
+- **Docker on this machine** (the Docker pill in the top bar): everything the engine
+  holds, whichever stack made it.
+  - **Overview**: engine version, processors, memory, and how much disk images,
+    containers, volumes and the build cache take, with what a cleanup would free.
+  - **Clean up**: shows by name the stopped containers, unused images, idle networks
+    and build cache it would remove; nothing goes until you tick and confirm.
+    Volumes are never part of a cleanup.
+  - **Containers**: every container, also those outside Quay. Start, stop, restart,
+    logs, details as Docker reports them, remove, one by one or several at once.
+  - **Images**: remove an image, and **Check for updates**, which asks each image's
+    registry whether its tag now points at a newer image. A service on the canvas
+    with a newer image gets a "Pull and redeploy" button. This is the only place
+    Quay makes Docker contact a registry without a deploy, and only on that click.
+  - **Volumes** and **Networks**: size, who uses them, which are orphaned, and
+    removal one at a time.
+- **My templates**: right-click a service → Save as a template. It then appears in
+  Add service, in every stack, set up exactly as it was. A service made from it gets
+  its own name, host ports and volumes.
+- **Backup and restore** (the stack menu): one JSON file with every stack and
+  template, to move to another machine or keep safe. It holds passwords the same way
+  the canvases do. Restore adds the stacks from the file, or replaces the ones with
+  the same name after you tick them.
 - **Import**: read the containers already running on this machine, or paste an
   existing compose file. Settings Quay has no field for (networks, labels, ...) are
   kept and written back on export.
@@ -224,11 +246,13 @@ value; it is resolved when the file is generated.
 
 `npm run dev` runs the server and Vite together (open http://localhost:5173).
 `npm test` runs the tests. `node scripts/compose-cli-check.mjs` feeds the
-generated files to `docker compose config`.
+generated files to `docker compose config`. `node scripts/engine-check.mjs` tries
+the engine pages against a real Docker, touching only things it labels `quay.test=1`.
 
 - `server/` Express server, the Docker Engine client, outside checks, metrics
   sampling, the terminal bridge and the optional login.
 - `shared/` compose converter, drift comparison, deploy notes, templates and status
   rules, used by server and browser.
 - `src/` the React interface (React Flow canvas).
+- `data/templates.json` the user's own service templates.
 - `data/stacks/<id>.json` the saved canvases, one file per stack. Secret values are stored here in plain text. A `data/stack.json` from an older Quay is copied in as the first stack and left where it is.

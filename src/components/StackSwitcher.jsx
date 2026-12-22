@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, ChevronsUpDown, Copy, Plus, Trash2 } from 'lucide-react';
+import { Check, ChevronsUpDown, Copy, Plus, Trash2, Download, Upload } from 'lucide-react';
 import { useStore } from '../store.js';
 import { useOutsideClose } from '../useOutsideClose.js';
 import Dialog from './Dialog.jsx';
@@ -81,6 +81,10 @@ export default function StackSwitcher() {
           <hr />
           <button type="button" role="menuitem" onClick={() => run(() => openDialog({ type: 'stack-new' }))}><Plus size={16} /><span>New stack…</span></button>
           <button type="button" role="menuitem" onClick={() => run(() => openDialog({ type: 'stack-new', copy: true }))}><Copy size={16} /><span>Duplicate this stack…</span></button>
+          <hr />
+          <a role="menuitem" className="menu-link" href="/api/backup" download onClick={() => setOpen(false)} title="One file with every stack and template, passwords included. Keep it somewhere safe."><Download size={16} /><span>Back up every stack</span></a>
+          <button type="button" role="menuitem" onClick={() => run(() => openDialog({ type: 'restore' }))}><Upload size={16} /><span>Restore from a backup…</span></button>
+          <hr />
           <button type="button" role="menuitem" className="is-danger" disabled={!saved} onClick={() => run(() => openDialog({ type: 'stack-delete' }))}><Trash2 size={16} /><span>Delete this stack…</span></button>
         </div>
       ) : null}

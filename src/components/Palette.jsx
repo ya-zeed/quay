@@ -47,6 +47,10 @@ function buildCommands(s, flow) {
   for (const other of s.stacks) {
     if (other.id !== s.stackId) out.push({ group: 'Stacks', label: `Switch to ${other.name}`, note: `${other.services} service${other.services === 1 ? '' : 's'}`, words: 'stack open project', run: () => s.switchStack(other.id) });
   }
+  out.push({ group: 'Stacks', label: 'Restore from a backup…', words: 'import load recover', deep: true, run: () => s.openDialog({ type: 'restore' }) });
+  for (const [tab, label, words] of [['overview', 'Docker on this machine: disk use and cleanup', 'engine host prune space free'], ['containers', 'Every container on this machine', 'engine all list'], ['images', 'Images: remove and check for updates', 'engine update newer pull'], ['volumes', 'Volumes on this machine', 'engine data storage unused'], ['networks', 'Networks on this machine', 'engine subnet']]) {
+    out.push({ group: 'Docker', label, words, deep: tab !== 'overview', run: () => s.openDialog({ type: 'engine', tab }) });
+  }
   out.push({ group: 'Stacks', label: 'New stack…', words: 'create project canvas', deep: s.stacks.length > 1, run: () => s.openDialog({ type: 'stack-new' }) });
   for (const [kind, def] of Object.entries(KINDS)) {
     if (def.hidden) continue;

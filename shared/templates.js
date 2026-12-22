@@ -382,6 +382,31 @@ export function duplicateService(original, services) {
   return copy;
 }
 
+/**
+ * A new service from one of the user's saved templates. It keeps the template's name when
+ * that is free, and never shares a host port or a named volume with a service already here.
+ */
+export function serviceFromTemplate(service, services = []) {
+  const copy = structuredClone(service);
+  copy.id = uniqueId(service.id, services.map((s) => s.id));
+  copy.containerName = '';
+  delete copy.boundContainer;
+  copy.dependsOn = (copy.dependsOn || []).filter((d) => services.some((s) => s.id === (d.service || d)));
+  const takenPorts = hostPortsOf(services);
+  for (const p of copy.ports) if (p.host !== '' && p.host != null) p.host = freeHostPort(p.host, takenPorts);
+  const named = (v) => !v.raw && v.type === 'volume' && v.source;
+  const takenVolumes = services.flatMap((s) => s.volumes.filter(named).map((v) => v.source));
+  for (const v of copy.volumes) {
+    if (!named(v) || !takenVolumes.includes(v.source)) continue;
+    let n = 2;
+    while (takenVolumes.includes(`${v.source}-${n}`)) n += 1;
+    v.source = `${v.source}-${n}`;
+    takenVolumes.push(v.source);
+  }
+  copy.position = { x: 0, y: 0 };
+  return copy;
+}
+
 const dep = (service) => ({ service, condition: 'auto' });
 
 // The stack described in the brief: two NestJS backends, PostgreSQL, Redis, MQTT,

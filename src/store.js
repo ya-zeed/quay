@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { renameProductionEnv } from '../shared/prodenv.js';
 import { autoLayout } from '../shared/compose.js';
 import { STATUS_TONE, matchContainers, statusOf, isUp } from '../shared/runtime.js';
-import { avoidPortClashes, createService, duplicateService as copyOf, serviceFromImage, uniqueId } from '../shared/templates.js';
+import { avoidPortClashes, createService, duplicateService as copyOf, serviceFromImage, serviceFromTemplate, uniqueId } from '../shared/templates.js';
 import { tierLayout, tierOf, tierSlot } from '../shared/tiers.js';
 import { api, setUnauthorizedHandler } from './api.js';
 
@@ -165,6 +165,7 @@ export const useStore = create((set, get) => {
     stack: null,
     stackId: '',
     stacks: [], // every saved stack: { id, name, services }
+    templates: [], // the user's own service templates: { id, name, hint, service }
     isStarter: false,
     loadError: null,
     saveState: 'saved',
@@ -220,6 +221,7 @@ export const useStore = create((set, get) => {
           fitVersion: s.fitVersion + 1,
         }));
         get().loadStacks();
+        get().loadTemplates();
         if (get().runtimeLoaded) {
           get().poll();
           get().pollChecks();
@@ -227,6 +229,60 @@ export const useStore = create((set, get) => {
       } catch (err) {
         set({ loadError: err.message });
       }
+    },
+
+    // The user's own service templates, shown in Add service.
+    async loadTemplates() {
+      try {
+        const { templates } = await api.templates();
+        set({ templates });
+      } catch {
+        /* the list is read again the next time Add service opens */
+      }
+    },
+
+    // Saves a service of the open stack as a reusable template. Returns an error message, or null.
+    async saveTemplate(serviceId, name, hint) {
+      const svc = get().stack.services.find((x) => x.id === serviceId);
+      if (!svc) return 'This service is no longer on the canvas.';
+      try {
+        await api.saveTemplate(name, hint, svc);
+        await get().loadTemplates();
+        notify(`Saved ${serviceId} as the template “${name.trim()}”. It is under My templates in Add service, in every stack.`, 'ok');
+        return null;
+      } catch (err) {
+        return err.message;
+      }
+    },
+
+    async removeTemplate(id) {
+      try {
+        await api.removeTemplate(id);
+      } catch (err) {
+        notify(err.message, 'bad');
+      }
+      await get().loadTemplates();
+    },
+
+    // A new service from one of the user's templates, with its own name, ports and volumes.
+    addFromTemplate(template, position) {
+      const { services, layout } = get().stack;
+      const svc = serviceFromTemplate(template.service, services);
+      svc.position = layout === 'tiers' ? tierSlot(services, tierOf(svc)) : position;
+      mutate((stack) => { stack.services.push(svc); }, { selectedId: svc.id, tab: 'settings' });
+      return svc.id;
+    },
+
+    // Puts stacks from a backup file back. Returns { stacks, templates } or throws.
+    async restoreBackup(backup, only, withTemplates) {
+      if (saveTimer) await saveNow();
+      const done = await api.restore(backup, only, withTemplates);
+      const openId = get().stackId;
+      // The open canvas is read again when the backup replaced it, so its old copy is not saved over it.
+      if (done.stacks.some((x) => x.id === openId)) await get().load(openId);
+      else await get().loadStacks();
+      await get().loadTemplates();
+      return done;
     },
 
     async loadStacks() {

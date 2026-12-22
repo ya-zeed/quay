@@ -9,6 +9,8 @@ import Inspector from './components/Inspector.jsx';
 import ExportDialog from './components/ExportDialog.jsx';
 import ImportDialog from './components/ImportDialog.jsx';
 import DeployDialog from './components/DeployDialog.jsx';
+import EngineDialog from './components/EngineDialog.jsx';
+import { RestoreDialog, SaveTemplateDialog } from './components/LibraryDialogs.jsx';
 import Login from './components/Login.jsx';
 import ContextMenu from './components/ContextMenu.jsx';
 import ImagesDialog from './components/ImagesDialog.jsx';
@@ -99,10 +101,10 @@ function TopBar() {
       <button type="button" className="btn btn-quiet search-btn" onClick={() => setPalette(true)} title="Search services and actions">
         <Search size={15} /><span className="hide-narrow">Search</span><kbd>{modKey()}K</kbd>
       </button>
-      <span className={`docker-pill ${docker.connected ? 'is-on' : 'is-off'}`} title={docker.connected ? `Connected through ${docker.socket}` : docker.error}>
+      <button type="button" className={`docker-pill ${docker.connected ? 'is-on' : 'is-off'}`} title={docker.connected ? 'Everything Docker holds on this machine: containers, images, volumes, networks and disk use' : docker.error} onClick={() => openDialog({ type: 'engine' })}>
         <i className="lamp" />
         {!runtimeLoaded ? 'Looking for Docker…' : docker.connected ? `Docker ${docker.version}` : 'Docker is not running'}
-      </span>
+      </button>
       <button
         type="button"
         className={`btn btn-icon${desktopAlerts ? ' is-on' : ''}`}
@@ -243,7 +245,10 @@ function Shell() {
       {dialog?.type === 'export' ? <ExportDialog /> : null}
       {dialog?.type === 'import' ? <ImportDialog key={`${dialog.initial}:${dialog.add}`} initial={dialog.initial} add={dialog.add} /> : null}
       {dialog?.type === 'guide' ? <GuideDialog guide={dialog.guide} /> : null}
-      {dialog?.type === 'deploy' ? <DeployDialog key={dialog.mode || 'deploy'} services={dialog.services} mode={dialog.mode} /> : null}
+      {dialog?.type === 'deploy' ? <DeployDialog key={dialog.mode || 'deploy'} services={dialog.services} mode={dialog.mode} pull={dialog.pull} /> : null}
+      {dialog?.type === 'engine' ? <EngineDialog initial={dialog.tab} /> : null}
+      {dialog?.type === 'template-save' ? <SaveTemplateDialog serviceId={dialog.service} /> : null}
+      {dialog?.type === 'restore' ? <RestoreDialog /> : null}
       {dialog?.type === 'images' ? <ImagesDialog pickFor={dialog.pickFor} point={dialog.point} /> : null}
       {dialog?.type === 'add' ? <AddServiceDialog point={dialog.point} /> : null}
       {dialog?.type === 'stack-new' ? <NewStackDialog key={dialog.copy ? 'copy' : 'new'} copy={dialog.copy} /> : null}

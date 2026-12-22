@@ -6,9 +6,9 @@ import { api } from '../api.js';
 import { useStore } from '../store.js';
 import Dialog from './Dialog.jsx';
 
-export default function DeployDialog({ services, mode = 'deploy' }) {
+export default function DeployDialog({ services, mode = 'deploy', pull = false }) {
   const down = mode === 'down';
-  const [options, setOptions] = useState({ pull: false, build: false, recreate: false });
+  const [options, setOptions] = useState({ pull: Boolean(pull), build: false, recreate: false });
   const [dropVolumes, setDropVolumes] = useState(false);
   const stack = useStore((s) => s.stack);
   const docker = useStore((s) => s.runtime.docker);

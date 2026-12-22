@@ -8,7 +8,7 @@
     "dev": "concurrently -k -n api,web \"node --watch server/index.js\" \"vite\"",
     "build": "vite build",
     "start": "node server/index.js",
-    "test": "node --test test/compose.test.js test/probes.test.js test/manage.test.js test/listeners.test.js test/release.test.js test/stacks.test.js"
+    "test": "node --test test/compose.test.js test/probes.test.js test/manage.test.js test/listeners.test.js test/release.test.js test/stacks.test.js test/engine.test.js"
   },
   "dependencies": {
     "dockerode": "^4.0.4",

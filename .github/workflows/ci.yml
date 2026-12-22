@@ -19,3 +19,5 @@ jobs:
       - run: npm run build
       - name: Check that generated compose files are accepted by Docker Compose
         run: node scripts/compose-cli-check.mjs
+      - name: Check the Docker engine pages against the runner's Docker
+        run: node scripts/engine-check.mjs
