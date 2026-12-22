@@ -68,18 +68,29 @@ export function volumeRows(volumes = [], containers = [], df = {}) {
     .sort((a, b) => Number(a.anonymous) - Number(b.anonymous) || a.name.localeCompare(b.name));
 }
 
-/** Every network with its address range and the containers attached to it. */
+/**
+ * Every network with its address range and the containers attached to it.
+ * `usedBy` names every container set up on the network; `running` only those that run.
+ * Docker itself only counts running containers: it lets a network go, and removes it in
+ * a cleanup, while stopped containers still refer to it.
+ */
 export function networkRows(networks = [], containers = []) {
   const usedBy = new Map();
+  const running = new Map();
+  const add = (map, key, name) => {
+    if (!key) return;
+    if (!map.has(key)) map.set(key, new Set());
+    map.get(key).add(name);
+  };
   for (const c of containers) {
     for (const [name, net] of Object.entries(c.NetworkSettings?.Networks || {})) {
       for (const key of [net?.NetworkID, name]) {
-        if (!key) continue;
-        if (!usedBy.has(key)) usedBy.set(key, new Set());
-        usedBy.get(key).add(nameOf(c));
+        add(usedBy, key, nameOf(c));
+        if (c.State === 'running' || c.State === 'restarting' || c.State === 'paused') add(running, key, nameOf(c));
       }
     }
   }
+  const names = (map, n) => [...new Set([...(map.get(n.Id) || []), ...(map.get(n.Name) || [])])].sort();
   return networks
     .map((n) => ({
       id: n.Id,
@@ -89,7 +100,8 @@ export function networkRows(networks = [], containers = []) {
       internal: Boolean(n.Internal),
       subnet: (n.IPAM?.Config || []).map((c) => c.Subnet).filter(Boolean).join(', '),
       project: n.Labels?.['com.docker.compose.project'] || '',
-      usedBy: [...new Set([...(usedBy.get(n.Id) || []), ...(usedBy.get(n.Name) || [])])].sort(),
+      usedBy: names(usedBy, n),
+      running: names(running, n),
     }))
     .sort((a, b) => Number(b.builtin) - Number(a.builtin) || a.name.localeCompare(b.name));
 }
@@ -107,15 +119,12 @@ export function cleanupPlan({ containers = [], images = [], networks = [], df = 
   const tagged = (img) => ({ id: img.Id, refs: realTags(img).sort(), size: positive(img.Size) });
   const dangling = images.filter((img) => !realTags(img).length && !usedImages.has(img.Id));
   const unused = images.filter((img) => realTags(img).length && !usedImages.has(img.Id)).map(tagged).sort((x, y) => y.size - x.size);
-  const idle = networkRows(networks, containers).filter((n) => !n.builtin && !n.usedBy.length);
-  // Removing the stopped containers frees the images and networks only they were using.
+  // Docker removes every network no running container is on, stopped containers or not.
+  const idle = networkRows(networks, containers).filter((n) => !n.builtin && !n.running.length);
+  // Removing the stopped containers frees the images only they were using.
   const gone = new Set(stopped.map((c) => c.id));
-  const kept = containers.filter((c) => !gone.has(c.Id));
-  const usedAfter = new Set(kept.map((c) => c.ImageID));
+  const usedAfter = new Set(containers.filter((c) => !gone.has(c.Id)).map((c) => c.ImageID));
   const freedImages = images.filter((img) => realTags(img).length && usedImages.has(img.Id) && !usedAfter.has(img.Id)).map(tagged).sort((x, y) => y.size - x.size);
-  const idleIds = new Set(idle.map((n) => n.id));
-  const freedNetworks = networkRows(networks, kept).filter((n) => !n.builtin && !n.usedBy.length && !idleIds.has(n.id));
-  const net = (n) => ({ id: n.id, name: n.name, project: n.project });
   const total = (list) => list.reduce((sum, img) => sum + img.size, 0);
   const disk = summariseDisk(df);
   return {
@@ -123,7 +132,7 @@ export function cleanupPlan({ containers = [], images = [], networks = [], df = 
     dangling: { count: dangling.length, size: dangling.reduce((sum, img) => sum + positive(img.Size), 0) },
     // `withContainers` lists what also becomes unused once the stopped containers are removed.
     unusedImages: { items: unused, size: total(unused), withContainers: freedImages },
-    networks: { items: idle.map(net), withContainers: freedNetworks.map(net) },
+    networks: { items: idle.map((n) => ({ id: n.id, name: n.name, project: n.project, stopped: n.usedBy })) },
     buildCache: { size: disk.buildCache.reclaimable },
   };
 }

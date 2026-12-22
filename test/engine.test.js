@@ -59,8 +59,12 @@ test('networks: Docker own networks are marked, and users are found by id or nam
   assert.deepEqual(rows.map((r) => r.name), ['bridge', 'host', 'old_default', 'shop_default']);
   assert.equal(rows[0].builtin, true);
   assert.deepEqual(rows[3].usedBy, ['shop-api-1', 'shop-db-1']);
+  // Only the running api keeps the network; Docker does not count the stopped database.
+  assert.deepEqual(rows[3].running, ['shop-api-1']);
   assert.equal(rows[3].subnet, '172.20.0.0/16');
   assert.deepEqual(rows[2].usedBy, []);
+  assert.deepEqual(rows[0].usedBy, ['scratch']);
+  assert.deepEqual(rows[0].running, []);
 });
 
 test('the cleanup preview names everything it would remove and never lists volumes', () => {
@@ -71,11 +75,10 @@ test('the cleanup preview names everything it would remove and never lists volum
   assert.equal(plan.unusedImages.size, 390);
   // postgres and alpine are used only by stopped containers, so they go once those are removed.
   assert.deepEqual(plan.unusedImages.withContainers.map((i) => i.refs[0]), ['postgres:16', 'alpine:latest']);
-  assert.deepEqual(plan.networks.items, [{ id: 'n-idle', name: 'old_default', project: 'old' }]);
-  // shop_default still has the running api attached, so it is not freed.
-  assert.deepEqual(plan.networks.withContainers, []);
+  assert.deepEqual(plan.networks.items, [{ id: 'n-idle', name: 'old_default', project: 'old', stopped: [] }]);
+  // Without the running api, Docker would remove shop_default although the stopped database refers to it.
   const alone = cleanupPlan({ containers: containers.filter((c) => c.Id !== 'c1'), images, networks, df });
-  assert.deepEqual(alone.networks.withContainers.map((n) => n.name), ['shop_default']);
+  assert.deepEqual(alone.networks.items.map((n) => [n.name, n.stopped]), [['old_default', []], ['shop_default', ['shop-db-1']]]);
   assert.equal(plan.buildCache.size, 500);
   assert.equal('volumes' in plan, false);
   // Quay's own container is never offered, even when Docker reports it as stopped.

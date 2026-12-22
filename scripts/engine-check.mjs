@@ -26,6 +26,7 @@ const refuses = async (fn, pattern) => {
 function tidy() {
   quiet('rm', '-f', 'quay-check-running', 'quay-check-stopped');
   quiet('network', 'rm', 'quay-check-net');
+  quiet('network', 'rm', 'quay-check-idle');
   quiet('volume', 'rm', 'quay-check-vol');
   quiet('rmi', 'quay-check/local:1');
 }
@@ -42,8 +43,10 @@ try {
   docker('tag', IMAGE, 'quay-check/local:1');
   docker('volume', 'create', '--label', LABEL, 'quay-check-vol');
   docker('network', 'create', '--label', LABEL, 'quay-check-net');
-  docker('create', '--label', LABEL, '--name', 'quay-check-stopped', '-v', 'quay-check-vol:/data', '--network', 'quay-check-net', IMAGE, 'true');
-  docker('run', '-d', '--label', LABEL, '--name', 'quay-check-running', IMAGE, 'sleep', '300');
+  docker('network', 'create', '--label', LABEL, 'quay-check-idle');
+  // One container that never started, on a network of its own, and one that runs.
+  docker('create', '--label', LABEL, '--name', 'quay-check-stopped', '-v', 'quay-check-vol:/data', '--network', 'quay-check-idle', IMAGE, 'true');
+  docker('run', '-d', '--label', LABEL, '--name', 'quay-check-running', '--network', 'quay-check-net', IMAGE, 'sleep', '300');
 
   const overview = await engineOverview();
   assert.ok(overview.host.version && overview.host.cpus > 0 && overview.host.memory > 0);
@@ -63,30 +66,37 @@ try {
 
   const networks = (await listNetworks()).networks;
   const net = networks.find((n) => n.name === 'quay-check-net');
-  assert.deepEqual(net.usedBy, ['quay-check-stopped']);
+  assert.deepEqual(net.usedBy, ['quay-check-running']);
+  assert.deepEqual(net.running, ['quay-check-running']);
   assert.ok(net.subnet);
+  const idle = networks.find((n) => n.name === 'quay-check-idle');
+  assert.deepEqual(idle.usedBy, ['quay-check-stopped']);
+  assert.deepEqual(idle.running, []);
   const bridge = networks.find((n) => n.name === 'bridge');
   assert.equal(bridge.builtin, true);
-  assert.ok(bridge.usedBy.includes('quay-check-running'));
   await refuses(() => removeNetwork(bridge.id), /Docker's own/);
   await refuses(() => removeNetwork(net.id), /containers attached/);
-  step('networks list who is attached; Docker own and attached networks cannot be removed');
+  step('networks list who is attached; Docker own and busy networks cannot be removed');
 
   const plan = await cleanupPreview();
   assert.ok(plan.containers.items.some((c) => c.name === 'quay-check-stopped'));
   assert.ok(!plan.containers.items.some((c) => c.name === 'quay-check-running'));
-  assert.ok(plan.networks.withContainers.some((n) => n.name === 'quay-check-net'));
+  assert.deepEqual(plan.networks.items.find((n) => n.name === 'quay-check-idle')?.stopped, ['quay-check-stopped']);
   assert.ok(!plan.networks.items.some((n) => n.name === 'quay-check-net'));
   assert.ok(plan.unusedImages.items.every((i) => !i.refs.includes(IMAGE)), 'an image a running container uses is not unused');
-  step('the cleanup preview names the stopped container and the network it frees');
+  step('the cleanup preview names the stopped container and the network only it is on');
 
-  const done = await cleanup({ containers: true, networks: true, dangling: true }, { label: LABEL });
+  // Networks alone: Docker removes the one whose only container is stopped, as the preview said.
+  const nets = await cleanup({ networks: true }, { label: LABEL });
+  assert.equal(nets.networks.removed, 1);
+  assert.equal(docker('network', 'ls', '--filter', 'name=quay-check-', '--format', '{{.Name}}'), 'quay-check-net');
+  step('a network cleanup removed exactly the network the preview named');
+
+  const done = await cleanup({ containers: true, dangling: true }, { label: LABEL });
   assert.equal(done.containers.removed, 1);
-  assert.equal(done.networks.removed, 1);
   assert.ok(done.images && Number.isFinite(done.images.freed));
   assert.equal(docker('ps', '-a', '--filter', 'name=quay-check-', '--format', '{{.Names}}'), 'quay-check-running');
-  assert.equal(docker('network', 'ls', '--filter', 'name=quay-check-net', '--format', '{{.Name}}'), '');
-  step('cleanup removed the stopped container and its network, and left the running one');
+  step('cleanup removed the stopped container and left the running one');
 
   volume = (await listVolumes()).volumes.find((v) => v.name === 'quay-check-vol');
   assert.deepEqual(volume.usedBy, []);

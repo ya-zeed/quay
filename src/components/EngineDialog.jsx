@@ -174,10 +174,7 @@ function Cleanup({ onDone }) {
     // Removing every unused image includes the unnamed leftovers.
     if (key === 'unusedImages' && next.unusedImages && plan.dangling.count) next.dangling = true;
     // Without the stopped containers, a line that only they made possible is empty again.
-    if (key === 'containers' && !next.containers) {
-      if (!plan.unusedImages.items.length) next.unusedImages = false;
-      if (!plan.networks.items.length) next.networks = false;
-    }
+    if (key === 'containers' && !next.containers && !plan.unusedImages.items.length) next.unusedImages = false;
     return next;
   });
   const any = Object.values(pick).some(Boolean);
@@ -195,7 +192,7 @@ function Cleanup({ onDone }) {
   // Ticking the stopped containers also frees the images and networks only they were using.
   const freeImages = plan ? [...plan.unusedImages.items, ...(pick.containers ? plan.unusedImages.withContainers : [])] : [];
   const freeImagesSize = freeImages.reduce((sum, img) => sum + img.size, 0);
-  const freeNetworks = plan ? [...plan.networks.items, ...(pick.containers ? plan.networks.withContainers : [])] : [];
+  const freeNetworks = plan ? plan.networks.items : [];
 
   return (
     <section className="engine-section">
@@ -219,14 +216,14 @@ function Cleanup({ onDone }) {
                 <details><summary>Show them</summary><ul className="cleanup-names">{freeImages.map((img) => <li key={img.id}><span className="mono">{img.refs.join(', ')}</span><span className="muted">{bytes(img.size)}</span></li>)}</ul></details>
               ) : null}
             </CleanOption>
-            <CleanOption pick={pick} toggle={toggle} locked={phase === 'running'} id="networks" title={`Networks with nothing attached (${freeNetworks.length})`} note="Compose makes a stack's network again on the next deploy." empty={!freeNetworks.length}>
+            <CleanOption pick={pick} toggle={toggle} locked={phase === 'running'} id="networks" title={`Networks no running container is on (${freeNetworks.length})`} note="Compose makes a stack's network again on the next deploy. A stopped container that was on one cannot be started with Start until then." empty={!freeNetworks.length}>
               {freeNetworks.length ? (
-                <details><summary>Show them</summary><ul className="cleanup-names">{freeNetworks.map((n) => <li key={n.id}><span className="mono">{n.name}</span></li>)}</ul></details>
+                <details><summary>Show them</summary><ul className="cleanup-names">{freeNetworks.map((n) => <li key={n.id}><span className="mono">{n.name}</span>{n.stopped.length ? <span className="muted">stopped on it: {n.stopped.join(', ')}</span> : null}</li>)}</ul></details>
               ) : null}
             </CleanOption>
             <CleanOption pick={pick} toggle={toggle} locked={phase === 'running'} id="buildCache" title="Build cache" note={plan.buildCache.size ? `${bytes(plan.buildCache.size)}. The next build of each image starts from scratch and takes longer.` : 'Empty.'} empty={!plan.buildCache.size} />
           </ul>
-          {pick.containers && (plan.unusedImages.withContainers.length || plan.networks.withContainers.length) ? <p className="field-hint">With the stopped containers gone, the images and networks only they were using count as unused too, so they are listed above.</p> : null}
+          {pick.containers && plan.unusedImages.withContainers.length ? <p className="field-hint">With the stopped containers gone, the images only they were using count as unused too, so they are listed above.</p> : null}
           {error ? <p className="finding finding-error">{error}</p> : null}
           {result ? <p className="finding finding-ok">{summary(result)}</p> : null}
           <div className="cleanup-actions">
@@ -636,6 +633,7 @@ function Networks() {
                   {n.project ? <span className="chip chip-quiet" title="The Compose project that made it">{n.project}</span> : null}
                   {n.internal ? <span className="chip chip-quiet" title="Containers on it cannot reach outside">Internal</span> : null}
                   {!n.builtin && !n.usedBy.length ? <span className="chip chip-warn">Nothing attached</span> : null}
+                  {!n.builtin && n.usedBy.length && !n.running.length ? <span className="chip chip-quiet" title="Docker treats this network as unused, because none of its containers is running">Only stopped containers</span> : null}
                 </span>
                 <span className="muted engine-meta">
                   {n.driver}{n.subnet ? `, ${n.subnet}` : ''}
