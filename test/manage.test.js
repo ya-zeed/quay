@@ -282,3 +282,30 @@ test('connecting PostgreSQL to NanoMDM fills the address its start command reads
   // Other services keep the usual variable.
   assert.deepEqual(connectService(stack, pg.id, api.id, {}), ['DATABASE_URL']);
 });
+
+test('MinIO connects as an S3 endpoint, or as the separate settings the MinIO client wants', async () => {
+  const { createService } = await import('../shared/templates.js');
+  const { connectService, connectionFor } = await import('../shared/manage.js');
+  const stack = { name: 's', services: [] };
+  const minio = createService('minio', stack.services); stack.services.push(minio);
+  const api = createService('nestjs', stack.services); stack.services.push(api);
+  const get = (key) => api.env.find((e) => e.key === key)?.value;
+
+  assert.deepEqual(connectService(stack, minio.id, api.id), ['S3_ENDPOINT', 'S3_ACCESS_KEY', 'S3_SECRET_KEY']);
+  assert.equal(get('S3_ENDPOINT'), `http://${minio.id}:9000`);
+
+  const set = connectService(stack, minio.id, api.id, { style: 'minio' });
+  assert.deepEqual(set, ['MINIO_ENDPOINT', 'MINIO_PORT', 'MINIO_USE_SSL', 'MINIO_ACCESS_KEY', 'MINIO_SECRET_KEY']);
+  // The host name alone: the MinIO client throws "Invalid endPoint" on http://minio.
+  assert.equal(get('MINIO_ENDPOINT'), minio.id);
+  assert.ok(!/[:/]/.test(get('MINIO_ENDPOINT')));
+  assert.equal(get('MINIO_PORT'), '9000');
+  assert.equal(get('MINIO_USE_SSL'), 'false');
+  assert.equal(get('MINIO_ACCESS_KEY'), `\${{${minio.id}.MINIO_ROOT_USER}}`);
+  assert.equal(get('MINIO_SECRET_KEY'), `\${{${minio.id}.MINIO_ROOT_PASSWORD}}`);
+  assert.ok(api.env.find((e) => e.key === 'MINIO_SECRET_KEY').secret);
+  // A custom prefix still works, and other kinds ignore the style.
+  assert.deepEqual(connectService(stack, minio.id, api.id, { style: 'minio', name: 'STORAGE_' }).slice(0, 2), ['STORAGE_ENDPOINT', 'STORAGE_PORT']);
+  const redis = createService('redis', stack.services); stack.services.push(redis);
+  assert.equal(connectionFor(redis, undefined, { style: 'minio' }).url, connectionFor(redis).url);
+});

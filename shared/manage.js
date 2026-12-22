@@ -223,7 +223,7 @@ const enc = (v) => encodeURIComponent(v);
  *   { mqttUser }          one of the broker's users
  * Returns { url, parts: [{ suffix, value, secret }] }, or null when the kind is not known.
  */
-export function connectionFor(svc, login, { plain = false } = {}) {
+export function connectionFor(svc, login, { plain = false, style = '' } = {}) {
   const base = LOGINS[svc.kind];
   if (!base) return null;
   // A broker with mqtts on hands out the encrypted address unless asked for the plain one.
@@ -246,6 +246,24 @@ export function connectionFor(svc, login, { plain = false } = {}) {
     if (has(def.user)) user = ref(def.user);
     if (has(def.password) && (svc.kind !== 'redis' || redisHasPassword(svc))) password = ref(def.password);
     if (has(def.database)) database = ref(def.database);
+  }
+  if (def.s3 && style === 'minio') {
+    // The MinIO client refuses an endpoint with http:// in it: it wants the host name alone,
+    // and the port and the SSL switch as their own settings.
+    return {
+      url: `http://${svc.id}:${port}`,
+      parts: [
+        { suffix: 'ENDPOINT', value: svc.id, secret: false },
+        { suffix: 'PORT', value: port, secret: false },
+        { suffix: 'USE_SSL', value: 'false', secret: false },
+        { suffix: 'ACCESS_KEY', value: user, secret: false },
+        { suffix: 'SECRET_KEY', value: password, secret: true },
+      ],
+      hasSecret: false,
+      partsOnly: true,
+      prefix: 'MINIO_',
+      port,
+    };
   }
   if (def.s3) {
     const endpoint = `http://${svc.id}:${port}`;
@@ -308,11 +326,11 @@ function connectNano(source, target, conn, key) {
   else target.command = `${command}${/(^|\s)-storage[= ]/.test(command) ? '' : ' -storage pgsql'} ${flag}`.trim();
 }
 
-export function connectService(stack, sourceId, targetId, { mode = 'url', name, login, plain = false } = {}) {
+export function connectService(stack, sourceId, targetId, { mode = 'url', name, login, plain = false, style = '' } = {}) {
   const source = stack.services.find((s) => s.id === sourceId);
   const target = stack.services.find((s) => s.id === targetId);
   if (!source || !target || source === target) return [];
-  const conn = connectionFor(source, login, { plain });
+  const conn = connectionFor(source, login, { plain, style });
   if (!conn) return [];
   const def = LOGINS[source.kind];
   const set = [];
@@ -321,7 +339,7 @@ export function connectService(stack, sourceId, targetId, { mode = 'url', name, 
     connectNano(source, target, conn, nanoKey);
     set.push(nanoKey);
   } else if (mode === 'parts' || conn.partsOnly) {
-    const prefix = (name || def.prefix).toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+    const prefix = (name || conn.prefix || def.prefix).toUpperCase().replace(/[^A-Z0-9_]/g, '_');
     for (const part of conn.parts) {
       upsert(target, `${prefix}${part.suffix}`, part.value, part.secret);
       set.push(`${prefix}${part.suffix}`);

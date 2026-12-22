@@ -42,6 +42,9 @@ create the database and the user, then **Connect a service** → the NanoMDM car
 writes the address to the variable the flag reads and adds `sslmode=disable`. NanoMDM
 does not create its tables; load the `schema.sql` from NanoMDM's `storage/pgsql` folder
 into a new database once.
+  For MinIO, Connect writes an S3 endpoint (`S3_ENDPOINT=http://minio:9000`) for the
+  AWS SDK, or with **The MinIO client** the separate `MINIO_ENDPOINT` (host name
+  alone), `MINIO_PORT` and `MINIO_USE_SSL` that the `minio` package needs.
 
 ### With Node.js
 

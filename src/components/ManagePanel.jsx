@@ -679,6 +679,7 @@ function Connect({ svc, created }) {
   const [name, setName] = useState('');
   const [who, setWho] = useState('main');
   const [plain, setPlain] = useState(false);
+  const [style, setStyle] = useState(''); // for S3 storage: '' = an S3 SDK, 'minio' = the MinIO client
   const bothListeners = svc.kind === 'mqtt' && mqttSettings(svc).tls && mqttSettings(svc).plain;
   const logins = useMemo(() => {
     const list = [{ id: 'main', label: svc.kind === 'mqtt' ? 'No login' : 'The main login', login: undefined }];
@@ -695,9 +696,9 @@ function Connect({ svc, created }) {
   useEffect(() => { if (created.length) setWho(`new:${created[created.length - 1].user}`); }, [created]);
 
   const login = logins.find((l) => l.id === who)?.login;
-  const conn = connectionFor(svc, login, { plain: bothListeners && plain });
+  const conn = connectionFor(svc, login, { plain: bothListeners && plain, style });
   const single = mode === 'url' && !conn.partsOnly;
-  const fallback = single ? def.urlVar : def.prefix;
+  const fallback = single ? def.urlVar : conn.prefix || def.prefix;
   // NanoMDM reads its database address from its start command, so it gets its own variable.
   const nanoKey = nanoDsnFor(svc, stack.services.find((s) => s.id === target));
   const preview = nanoKey
@@ -708,7 +709,7 @@ function Connect({ svc, created }) {
 
   const add = () => {
     let set = [];
-    editStack((st) => { set = connectService(st, svc.id, target, { mode, name: name.trim() || undefined, login, plain: bothListeners && plain }); });
+    editStack((st) => { set = connectService(st, svc.id, target, { mode, name: name.trim() || undefined, login, plain: bothListeners && plain, style }); });
     notify(`Added ${set.join(', ')} to ${target} and linked it to ${svc.id}.`, 'ok');
   };
 
@@ -741,6 +742,15 @@ function Connect({ svc, created }) {
                 </select>
               </label>
             ) : null}
+            {def.s3 ? (
+              <div className="field">
+                <span className="field-label">For</span>
+                <div className="segmented segmented-sm" role="radiogroup" aria-label="Which client library the service uses">
+                  <button type="button" role="radio" aria-checked={style === ''} className={style === '' ? 'is-on' : ''} onClick={() => { setStyle(''); setName(''); }}>An S3 SDK</button>
+                  <button type="button" role="radio" aria-checked={style === 'minio'} className={style === 'minio' ? 'is-on' : ''} onClick={() => { setStyle('minio'); setName(''); }}>The MinIO client</button>
+                </div>
+              </div>
+            ) : null}
             {conn.partsOnly || nanoKey ? null : (
               <div className="field">
                 <span className="field-label">As</span>
@@ -760,6 +770,13 @@ function Connect({ svc, created }) {
           <dl className="connect-preview">
             {preview.map(([key, value]) => (<div key={key}><dt className="mono">{key}</dt><dd className="mono">{value.replace(/(:\/\/[^:@/]*:)(?!\$\{\{)[^@]+@/, '$1••••••@')}</dd></div>))}
           </dl>
+          {def.s3 ? (
+            <p className="field-hint">
+              {style === 'minio'
+                ? <>The MinIO client (the <span className="mono">minio</span> package) takes the host name alone and refuses one that starts with <span className="mono">http://</span>. In the app, read the port as a number and the SSL value as true or false.</>
+                : <>The AWS SDK and most S3 libraries take the endpoint as a full address. If the service uses the <span className="mono">minio</span> package, choose The MinIO client instead.</>}
+            </p>
+          ) : null}
           {nanoKey ? (
             <p className="field-hint">
               NanoMDM takes its database address from its start command. Quay writes it to <span className="mono">{nanoKey}</span>, points <span className="mono">-storage-dsn</span> at it,
