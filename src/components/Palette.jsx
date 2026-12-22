@@ -44,6 +44,10 @@ function buildCommands(s, flow) {
   act('Undo', () => s.undo(), '', !s.canUndo);
   act('Redo', () => s.redo(), '', !s.canRedo);
   act("Remove the stack's containers…", () => s.openDialog({ type: 'deploy', mode: 'down' }), 'down delete tear', !connected);
+  for (const other of s.stacks) {
+    if (other.id !== s.stackId) out.push({ group: 'Stacks', label: `Switch to ${other.name}`, note: `${other.services} service${other.services === 1 ? '' : 's'}`, words: 'stack open project', run: () => s.switchStack(other.id) });
+  }
+  out.push({ group: 'Stacks', label: 'New stack…', words: 'create project canvas', deep: s.stacks.length > 1, run: () => s.openDialog({ type: 'stack-new' }) });
   for (const [kind, def] of Object.entries(KINDS)) {
     if (def.hidden) continue;
     const name = kind === 'custom' ? 'a service from any Docker image' : def.label;

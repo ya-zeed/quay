@@ -9,6 +9,28 @@ import { api, setUnauthorizedHandler } from './api.js';
 let saveTimer = null;
 let toastTimer = null;
 const ALERTS_KEY = 'quay.desktopAlerts';
+const STACK_KEY = 'quay.stack';
+
+// Which stack this tab shows: the address bar first (so two tabs can show two stacks),
+// then the one opened last.
+function wantedStackId() {
+  const fromHash = /^#s=([a-z0-9]+)$/.exec(window.location.hash)?.[1];
+  if (fromHash) return fromHash;
+  try {
+    return localStorage.getItem(STACK_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function rememberStackId(id) {
+  try {
+    localStorage.setItem(STACK_KEY, id);
+  } catch {
+    /* private browsing: the address bar still carries it */
+  }
+  if (window.location.hash !== `#s=${id}`) window.history.replaceState(null, '', `#s=${id}`);
+}
 const HISTORY_LIMIT = 80;
 
 const canNotify = () => typeof Notification !== 'undefined';
@@ -45,18 +67,30 @@ function describeChanges(stack, prev, next, matched, pending) {
 export const useStore = create((set, get) => {
   const history = { past: [], future: [] };
 
+  // Saves the open stack. Resolves once the server has it, or has refused it.
+  const saveNow = async () => {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    const { stackId, stack } = get();
+    try {
+      await api.saveStack(stackId, stack);
+      if (get().stackId !== stackId) return;
+      set({ saveState: 'saved' });
+      // The server compares the saved canvas with the running containers.
+      get().pollChecks();
+      // A first save, or a new name or service count, changes the list of stacks.
+      const known = get().stacks.find((x) => x.id === stackId);
+      if (!known || known.name !== stack.name || known.services !== stack.services.length) get().loadStacks();
+    } catch (err) {
+      if (get().stackId !== stackId) return;
+      set({ saveState: 'failed' });
+      if (/already called/.test(err.message)) get().notify(err.message, 'bad');
+    }
+  };
+
   const scheduleSave = () => {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(async () => {
-      try {
-        await api.saveStack(get().stack);
-        set({ saveState: 'saved' });
-        // The server compares the saved canvas with the running containers.
-        get().pollChecks();
-      } catch {
-        set({ saveState: 'failed' });
-      }
-    }, 500);
+    saveTimer = setTimeout(saveNow, 500);
   };
 
   const remember = () => {
@@ -129,6 +163,8 @@ export const useStore = create((set, get) => {
 
   return {
     stack: null,
+    stackId: '',
+    stacks: [], // every saved stack: { id, name, services }
     isStarter: false,
     loadError: null,
     saveState: 'saved',
@@ -155,12 +191,87 @@ export const useStore = create((set, get) => {
 
     notify,
 
-    async load() {
+    // Opens a stack: the one given, else the one this tab showed last.
+    async load(id) {
       try {
-        const { stack, isStarter } = await api.loadStack();
-        set((s) => ({ stack, isStarter, loadError: null, matched: matchContainers(stack, s.runtime.containers), layoutVersion: s.layoutVersion + 1, fitVersion: s.fitVersion + 1 }));
+        const { id: stackId, stack, isStarter } = await api.loadStack(id || wantedStackId());
+        history.past = [];
+        history.future = [];
+        rememberStackId(stackId);
+        set((s) => ({
+          stack,
+          stackId,
+          isStarter,
+          loadError: null,
+          saveState: 'saved',
+          matched: matchContainers(stack, s.runtime.containers),
+          statuses: {},
+          statusesReady: false,
+          checks: { probes: {}, drift: {} },
+          cpuHistory: {},
+          pending: {},
+          selectedId: null,
+          tab: 'overview',
+          dialog: null,
+          menu: null,
+          canUndo: false,
+          canRedo: false,
+          layoutVersion: s.layoutVersion + 1,
+          fitVersion: s.fitVersion + 1,
+        }));
+        get().loadStacks();
+        if (get().runtimeLoaded) {
+          get().poll();
+          get().pollChecks();
+        }
       } catch (err) {
         set({ loadError: err.message });
+      }
+    },
+
+    async loadStacks() {
+      try {
+        const { stacks } = await api.stacks();
+        set({ stacks });
+      } catch {
+        /* the list is refreshed on the next change */
+      }
+    },
+
+    // Leaves the open stack, saving it first if a change is still waiting.
+    async switchStack(id) {
+      if (id === get().stackId) return;
+      if (saveTimer) await saveNow();
+      await get().load(id);
+    },
+
+    // Makes a stack and opens it. Returns an error message, or null.
+    async createStack(name, copyCurrent) {
+      try {
+        if (saveTimer) await saveNow();
+        // The starter example exists only in this tab until its first save.
+        if (copyCurrent && !get().stacks.some((x) => x.id === get().stackId)) await api.saveStack(get().stackId, get().stack);
+        const { id } = await api.createStack(name, copyCurrent ? get().stackId : undefined);
+        await get().load(id);
+        return null;
+      } catch (err) {
+        return err.message;
+      }
+    },
+
+    // Deletes a saved canvas; its containers are left alone. Returns an error message, or null.
+    async deleteStack(id) {
+      try {
+        if (id === get().stackId) {
+          clearTimeout(saveTimer);
+          saveTimer = null;
+        }
+        await api.deleteStack(id);
+        if (id === get().stackId) await get().load('');
+        else await get().loadStacks();
+        return null;
+      } catch (err) {
+        return err.message;
       }
     },
 
@@ -185,7 +296,9 @@ export const useStore = create((set, get) => {
 
     async pollChecks() {
       try {
-        const checks = await api.checks();
+        const stackId = get().stackId;
+        const checks = await api.checks(stackId);
+        if (get().stackId !== stackId) return;
         set({ checks: { probes: checks.probes || {}, drift: checks.drift || {} } });
         evaluate();
       } catch {

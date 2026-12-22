@@ -130,6 +130,19 @@ select.input { padding-right: 4px; }
 }
 .stack-name input:hover { border-color: var(--rail); }
 .stack-name input:focus { background: var(--water); border-color: var(--rail); color: var(--ink); }
+.stack-switch { display: flex; align-items: center; gap: 2px; }
+.stack-menu { min-width: 300px; max-height: min(70vh, 520px); overflow-y: auto; }
+.menu-label { display: block; padding: 6px 10px 4px; font-size: 12px; color: var(--ink-3); }
+.menu button.stack-row { height: 40px; }
+.menu button.stack-row .mono { flex: none; max-width: 150px; overflow: hidden; text-overflow: ellipsis; font-size: 13px; color: var(--ink); }
+.menu button.stack-row small { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--ink-3); }
+.menu button.stack-row[aria-checked="true"] { background: color-mix(in srgb, var(--hull-up) 60%, transparent); }
+.menu button.stack-row svg { color: var(--crane); }
+.stack-row-gap { flex: none; width: 15px; }
+.stack-form { display: flex; flex-direction: column; gap: 16px; }
+.stack-form p { margin: 0; line-height: 1.5; }
+.stack-form .segmented { align-self: flex-start; }
+button.link { padding: 0; border: 0; background: none; color: var(--line); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .save { font-size: 12.5px; color: var(--ink-3); min-width: 52px; }
 .save-failed { color: var(--bad); }
 .topbar-tools { display: flex; gap: 8px; margin-left: 6px; padding-left: 14px; border-left: 1px solid var(--rail-soft); }

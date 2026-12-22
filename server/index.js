@@ -34,10 +34,10 @@ import { runProbe } from './probes.js';
 import { clearOldReleases, prepareRelease, sendRelease } from './release.js';
 import { onceServiceName, onceTasks } from '../shared/once.js';
 import { attachTerminal } from './terminal.js';
+import { createStackStore, newStackId, StackError } from './stacks.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dataDir = process.env.QUAY_DATA_DIR || path.join(root, 'data');
-const stackFile = path.join(dataDir, 'stack.json');
 const deployDir = path.join(dataDir, 'deploy');
 const PORT = Number(process.env.PORT || 4477);
 // Inside a container the port must be bound on every interface; the compose file that runs
@@ -59,19 +59,8 @@ if (!PASSWORD && !IN_DOCKER && !LOOPBACK.test(HOST)) {
 const auth = createAuth(PASSWORD);
 fs.mkdirSync(dataDir, { recursive: true });
 
-function readStack() {
-  try {
-    return JSON.parse(fs.readFileSync(stackFile, 'utf8'));
-  } catch {
-    return null;
-  }
-}
-
-function writeStack(stack) {
-  const tmp = `${stackFile}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(stack, null, 2));
-  fs.renameSync(tmp, stackFile);
-}
+// Every canvas is its own file under <data>/stacks.
+const stacks = createStackStore(dataDir);
 
 // ---- who may talk to the API ----------------------------------------------------------------
 
@@ -115,7 +104,8 @@ app.use(express.json({ limit: '4mb' }));
 
 const wrap = (fn) => (req, res) => {
   Promise.resolve(fn(req, res)).catch((err) => {
-    if (!res.headersSent) res.status(err.statusCode && err.statusCode < 600 ? err.statusCode : 500).json({ error: err.json?.message || err.message || String(err) });
+    const status = err instanceof StackError ? err.status : err.statusCode && err.statusCode < 600 ? err.statusCode : 500;
+    if (!res.headersSent) res.status(status).json({ error: err.json?.message || err.message || String(err) });
   });
 };
 
@@ -132,19 +122,33 @@ app.post('/api/auth/logout', (req, res) => auth.logout(req, res));
 
 // ---- the saved canvas -----------------------------------------------------------------------
 
-app.get('/api/stack', wrap(async (_req, res) => {
-  const saved = readStack();
-  res.json({ stack: saved || starterStack(), isStarter: !saved });
+// The stack to open: the one asked for, else the first one, else the starter example. The
+// starter gets an id right away, so its first save creates it.
+app.get('/api/stack', wrap(async (req, res) => {
+  const asked = typeof req.query.id === 'string' ? req.query.id : '';
+  let id = asked && stacks.read(asked) ? asked : '';
+  if (!id) id = stacks.list()[0]?.id || '';
+  if (id) res.json({ id, stack: stacks.read(id), isStarter: false });
+  else res.json({ id: newStackId(), stack: starterStack(), isStarter: true });
 }));
 
 app.put('/api/stack', wrap(async (req, res) => {
-  const stack = req.body;
-  if (!stack || !Array.isArray(stack.services)) {
-    res.status(400).json({ error: 'A stack needs a list of services.' });
-    return;
-  }
-  writeStack(stack);
-  checksCache = { at: 0, value: null };
+  stacks.write(String(req.query.id || ''), req.body);
+  dropChecks();
+  res.json({ ok: true });
+}));
+
+app.get('/api/stacks', wrap(async (_req, res) => {
+  res.json({ stacks: stacks.list() });
+}));
+
+app.post('/api/stacks', wrap(async (req, res) => {
+  res.json({ id: stacks.create(req.body || {}) });
+}));
+
+app.delete('/api/stacks/:id', wrap(async (req, res) => {
+  stacks.remove(req.params.id);
+  dropChecks();
   res.json({ ok: true });
 }));
 
@@ -172,14 +176,15 @@ app.get('/api/stream', (req, res) => {
 });
 
 // Probes from outside each container, and the differences between the canvas and what runs.
-let checksCache = { at: 0, value: null };
-let checksInFlight = null;
-onDockerChange(() => {
-  checksCache = { at: 0, value: null };
-});
+const checksCache = new Map(); // stack id -> { at, value }
+const checksInFlight = new Map();
+function dropChecks() {
+  checksCache.clear();
+}
+onDockerChange(dropChecks);
 
-async function computeChecks() {
-  const stack = readStack();
+async function computeChecks(id) {
+  const stack = stacks.read(id);
   const runtime = await getRuntime();
   const result = { probes: {}, drift: {} };
   if (!stack || !runtime.docker.connected) return result;
@@ -213,22 +218,25 @@ async function computeChecks() {
   return result;
 }
 
-app.get('/api/checks', wrap(async (_req, res) => {
-  if (checksCache.value && Date.now() - checksCache.at < 8000) {
-    res.json(checksCache.value);
+app.get('/api/checks', wrap(async (req, res) => {
+  const id = typeof req.query.id === 'string' && stacks.read(req.query.id) ? req.query.id : stacks.list()[0]?.id || '';
+  const cached = checksCache.get(id);
+  if (cached && Date.now() - cached.at < 8000) {
+    res.json(cached.value);
     return;
   }
-  if (!checksInFlight) {
-    checksInFlight = computeChecks()
-      .then((value) => {
-        checksCache = { at: Date.now(), value };
-        return value;
-      })
-      .finally(() => {
-        checksInFlight = null;
-      });
+  if (!checksInFlight.has(id)) {
+    checksInFlight.set(
+      id,
+      computeChecks(id)
+        .then((value) => {
+          checksCache.set(id, { at: Date.now(), value });
+          return value;
+        })
+        .finally(() => checksInFlight.delete(id)),
+    );
   }
-  res.json(await checksInFlight);
+  res.json(await checksInFlight.get(id));
 }));
 
 app.get('/api/containers/:id/metrics', (req, res) => {
@@ -249,7 +257,7 @@ app.get('/api/containers/:id/manage/:kind', wrap(async (req, res) => {
 }));
 app.post('/api/containers/:id/manage/:kind', wrap(async (req, res) => {
   const result = await manageAct(req.params.id, req.params.kind, req.body);
-  checksCache = { at: 0, value: null };
+  dropChecks();
   res.json(result);
 }));
 
@@ -381,7 +389,7 @@ function streamCompose(res, args, cwd) {
     res.end();
   });
   child.on('close', (code) => {
-    checksCache = { at: 0, value: null };
+    dropChecks();
     res.write(`\n[exit ${code}]\n`);
     res.end();
   });

@@ -17,22 +17,8 @@ import GuideDialog from './components/GuideDialog.jsx';
 import Palette from './components/Palette.jsx';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
 import { modKey } from './place.js';
-
-function useOutsideClose(open, onClose) {
-  const ref = useRef(null);
-  useEffect(() => {
-    if (!open) return undefined;
-    const onDown = (e) => { if (ref.current && !ref.current.contains(e.target)) onClose(); };
-    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [open, onClose]);
-  return ref;
-}
+import { useOutsideClose } from './useOutsideClose.js';
+import StackSwitcher, { DeleteStackDialog, NewStackDialog } from './components/StackSwitcher.jsx';
 
 function MoreMenu() {
   const [open, setOpen] = useState(false);
@@ -61,7 +47,6 @@ function MoreMenu() {
 }
 
 function TopBar() {
-  const name = useStore((s) => s.stack.name);
   const saveState = useStore((s) => s.saveState);
   const docker = useStore((s) => s.runtime.docker);
   const runtimeLoaded = useStore((s) => s.runtimeLoaded);
@@ -78,14 +63,6 @@ function TopBar() {
   const setPalette = useStore((s) => s.setPalette);
   const tiersOn = useStore((s) => s.stack.layout === 'tiers');
   const setTiers = useStore((s) => s.setTiers);
-  const [draft, setDraft] = useState(name);
-  useEffect(() => setDraft(name), [name]);
-  const commitName = () => {
-    const clean = draft.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[^a-z0-9]+/, '');
-    setDraft(clean || name);
-    if (clean && clean !== name) setStackField('name', clean);
-  };
-
   return (
     <header className="topbar">
       <div className="brand" aria-label="Quay">
@@ -95,10 +72,7 @@ function TopBar() {
         </svg>
         <span>Quay</span>
       </div>
-      <label className="stack-name">
-        <span className="sr-only">Stack name</span>
-        <input value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={commitName} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} spellCheck={false} size={Math.max(8, draft.length + 1)} />
-      </label>
+      <StackSwitcher />
       <span className={`save save-${saveState}`}>{saveState === 'saving' ? 'Saving…' : saveState === 'failed' ? 'Not saved' : 'Saved'}</span>
 
       <div className="topbar-tools">
@@ -272,6 +246,8 @@ function Shell() {
       {dialog?.type === 'deploy' ? <DeployDialog key={dialog.mode || 'deploy'} services={dialog.services} mode={dialog.mode} /> : null}
       {dialog?.type === 'images' ? <ImagesDialog pickFor={dialog.pickFor} point={dialog.point} /> : null}
       {dialog?.type === 'add' ? <AddServiceDialog point={dialog.point} /> : null}
+      {dialog?.type === 'stack-new' ? <NewStackDialog key={dialog.copy ? 'copy' : 'new'} copy={dialog.copy} /> : null}
+      {dialog?.type === 'stack-delete' ? <DeleteStackDialog /> : null}
       <ContextMenu />
       <Palette />
       {toast ? <div className={`toast toast-${toast.tone}`} role="status" key={toast.at}>{toast.message}</div> : null}

@@ -85,6 +85,14 @@ Windows). Set `DOCKER_HOST` to point it somewhere else.
 
 ## What it does
 
+- **Many stacks**: each stack is its own canvas and its own Docker Compose project.
+  The arrows next to the stack name in the top bar list them with how many of their
+  containers run, and hold **New stack**, **Duplicate this stack** and **Delete this
+  stack**. A new stack starts empty or as a copy; a copy has no containers of its own
+  and publishes the same host ports, so change those before running both. Deleting a
+  stack deletes its canvas only: its containers and data stay until you remove them.
+  Two stacks cannot share a name. The address bar carries the open stack, so two
+  browser tabs can show two stacks.
 - **Canvas**: each service is a card showing state, published ports, CPU and memory.
   Drag from a card's right edge to the service it depends on. Select a line and press
   Delete to remove it. Undo and redo with Ctrl/Cmd+Z and Shift+Ctrl/Cmd+Z.
@@ -220,4 +228,4 @@ generated files to `docker compose config`.
 - `shared/` compose converter, drift comparison, deploy notes, templates and status
   rules, used by server and browser.
 - `src/` the React interface (React Flow canvas).
-- `data/stack.json` the saved canvas. Secret values are stored here in plain text.
+- `data/stacks/<id>.json` the saved canvases, one file per stack. Secret values are stored here in plain text. A `data/stack.json` from an older Quay is copied in as the first stack and left where it is.
