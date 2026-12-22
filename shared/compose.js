@@ -6,6 +6,7 @@
 import YAML from 'yaml';
 import { blankService, detectKind, uniqueId } from './templates.js';
 import { healthCheckMismatch } from './runtime.js';
+import { withProductionEnv } from './prodenv.js';
 import { ONCE_DIR, ONCE_SETUP, ONCE_VOLUME, onceProblems, onceScript, onceServiceName, onceTasks } from './once.js';
 
 export const SECRET_KEY_RE = /(PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_KEY|CREDENTIAL|DSN)/i;
@@ -495,9 +496,12 @@ function quoteEnvValue(raw) {
 }
 
 /** Returns { yaml, env, envExample, issues }. */
-export function buildCompose(stack, options = {}) {
+export function buildCompose(canvas, options = {}) {
   const o = { ...DEFAULT_EXPORT_OPTIONS, ...options };
   const production = o.mode === 'production';
+  // Production values replace the canvas values before anything is resolved, so a service
+  // that refers to a changed password gets the changed one.
+  const stack = production && !o.canvasValues ? withProductionEnv(canvas) : canvas;
   const issues = [];
   const secrets = planSecrets(stack, o.externalizeSecrets);
   const resolve = makeResolver(stack, secrets, issues);
@@ -623,7 +627,13 @@ export function buildCompose(stack, options = {}) {
   const order = { error: 0, warn: 1, info: 2 };
   unique.sort((a, b) => order[a.level] - order[b.level]);
   const secretList = rootSecrets.map(([name, info]) => ({ name, usedBy: [...new Set(info.usedBy)] }));
-  return { yaml, env, envExample, issues: unique, secrets: secretList, composed: top, extraFiles, envFiles: resolve.envFiles, once };
+  // Which variable of which service each name in .env stands for.
+  const secretOwners = {};
+  for (const [pair, name] of secrets.names) {
+    const [service, key] = pair.split('\0');
+    (secretOwners[name] = secretOwners[name] || []).push({ service, key });
+  }
+  return { yaml, env, envExample, issues: unique, secrets: secretList, secretOwners, composed: top, extraFiles, envFiles: resolve.envFiles, once };
 }
 
 /** Checks worth fixing before the file goes to a production team. */

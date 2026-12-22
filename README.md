@@ -180,6 +180,11 @@ Windows). Set `DOCKER_HOST` to point it somewhere else.
     compose file holds no values. A secret that a start command or health check uses
     is the one thing still read from the `.env` next to the compose file, because
     only that file feeds `${NAME}` in compose.
+  - **Edit an env file for production**: open `env/<service>.env` or `.env` in the
+    export window and click **Edit**. What you change is kept as a production value:
+    the downloads and the USB release use it, the canvas and this machine keep their
+    own. A service that refers to a changed value (a database URL built from the
+    password) gets the new one. **Use the canvas values** undoes the edits of a file.
   - **Download the files (.zip)**: `docker-compose.yml`, the env files with secret
     values written as `__FILL_IN__`, generated files and `DEPLOY.md`. For a server
     that can pull images.

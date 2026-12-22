@@ -172,3 +172,43 @@ test('a release ships every image under one tag with an installer', () => {
   assert.match(bare.files.find((f) => f.name === '.env').text, new RegExp(`^NANOMDM_API_KEY=${FILL_IN}$`, 'm'));
   assert.ok(!bare.files.some((f) => /change-me/.test(f.text) && f.name !== 'DEPLOY.md'));
 });
+
+test('an env file edited for production changes production only, and references follow', async () => {
+  const { editServiceEnv, editRootEnv, clearProductionEnv } = await import('../shared/envedit.js');
+  const { parseEnvText } = await import('../shared/prodenv.js');
+  const stack = starterStack();
+  const options = { envFiles: true };
+  const file = (s, id) => buildCompose(s, options).envFiles.find((f) => f.service === id).text;
+
+  // Saving the file as it is changes nothing.
+  assert.deepEqual(editServiceEnv(stack, 'postgres', file(stack, 'postgres'), options).production.env, {});
+
+  const edited = `${file(stack, 'postgres').replace(/POSTGRES_PASSWORD=.*/, "POSTGRES_PASSWORD='pr0d \\'quoted\\' $ecret'")}TZ=Asia/Riyadh\n`.replace(/POSTGRES_DB=.*\n/, '');
+  const r = editServiceEnv(stack, 'postgres', edited, options);
+  assert.deepEqual(r.production.env.postgres, { POSTGRES_PASSWORD: "pr0d 'quoted' $$ecret", TZ: 'Asia/Riyadh', POSTGRES_DB: null });
+  const prod = { ...stack, production: r.production };
+
+  const rows = Object.fromEntries(parseEnvText(file(prod, 'postgres')).rows.map((x) => [x.key, x.value]));
+  assert.equal(rows.POSTGRES_PASSWORD, "pr0d 'quoted' $ecret");
+  assert.equal(rows.TZ, 'Asia/Riyadh');
+  assert.ok(!('POSTGRES_DB' in rows));
+  // A service that refers to the password gets the production one.
+  assert.match(file(prod, 'api-1'), /DATABASE_URL='postgres:\/\/app:pr0d \\'quoted\\' \$ecret@postgres/);
+  // Editing the edited file again without a change keeps the same production values.
+  assert.deepEqual(editServiceEnv(prod, 'postgres', file(prod, 'postgres'), options).production.env.postgres, r.production.env.postgres);
+  // This machine and the release of the canvas values are untouched.
+  assert.ok(!/pr0d/.test(buildCompose(prod, { mode: 'local', externalizeSecrets: false }).yaml));
+  assert.ok(buildRelease(prod, { tag: '1.0.0' }).files.find((f) => f.name === 'env/postgres.env').text.includes('pr0d'));
+  assert.deepEqual(clearProductionEnv(prod, 'postgres').env, {});
+
+  // The .env next to the compose file: a changed name goes to the service that owns it.
+  const built = buildCompose(stack, options);
+  const root = editRootEnv(stack, built.env.replace(/^NANOMDM_API_KEY=.*$/m, 'NANOMDM_API_KEY=k-9f2c'), options);
+  assert.deepEqual(root.production.env, { nanomdm: { NANOMDM_API_KEY: 'k-9f2c' } });
+  assert.ok(editRootEnv(stack, `${built.env}\nNEW_NAME=1\n`, options).errors.some((e) => /NEW_NAME is not read/.test(e.message)));
+
+  // Lines that cannot be read are reported with their number.
+  assert.match(editServiceEnv(stack, 'postgres', 'A=1\nnot a line\n', options).errors[0].message, /Line 2/);
+  assert.match(editServiceEnv(stack, 'postgres', 'A=1\nA=2\n', options).errors[0].message, /already set on line 1/);
+  assert.match(editServiceEnv(stack, 'postgres', '1A=1\n', options).errors[0].message, /not a valid name/);
+});

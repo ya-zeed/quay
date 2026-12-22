@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { renameProductionEnv } from '../shared/prodenv.js';
 import { autoLayout } from '../shared/compose.js';
 import { STATUS_TONE, matchContainers, statusOf, isUp } from '../shared/runtime.js';
 import { avoidPortClashes, createService, duplicateService as copyOf, serviceFromImage, uniqueId } from '../shared/templates.js';
@@ -374,6 +375,7 @@ export const useStore = create((set, get) => {
           s.command = swap(s.command);
           if (s.healthcheck) s.healthcheck.test = swap(s.healthcheck.test);
         }
+        renameProductionEnv(stack, id, next);
       }, { selectedId: next });
       return null;
     },

@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { strToU8, zipSync } from 'fflate';
-import { ArrowLeft, Check, CircleAlert, Copy, Download, HardDriveDownload, Info, Package, TriangleAlert } from 'lucide-react';
+import { ArrowLeft, Check, CircleAlert, Copy, Download, HardDriveDownload, Info, Package, Pencil, RotateCcw, TriangleAlert } from 'lucide-react';
 import { buildCompose } from '../../shared/compose.js';
 import { buildHandoff } from '../../shared/handoff.js';
+import { clearProductionEnv, editRootEnv, editServiceEnv } from '../../shared/envedit.js';
+import { productionEnv } from '../../shared/prodenv.js';
 import { TAG_HINT, TAG_OK, buildRelease, defaultTag, releaseImage } from '../../shared/release.js';
 import { api } from '../api.js';
 import { useStore } from '../store.js';
@@ -191,10 +193,13 @@ export default function ExportDialog() {
   const stack = useStore((s) => s.stack);
   const closeDialog = useStore((s) => s.closeDialog);
   const select = useStore((s) => s.select);
+  const setStackField = useStore((s) => s.setStackField);
   const [options, setOptions] = useState({ mode: 'production', externalizeSecrets: true, registryImages: true, logRotation: true, proxyOnly: true, envFiles: true });
   const [file, setFile] = useState('compose');
   const [view, setView] = useState('files'); // files | release
   const [copied, setCopied] = useState(false);
+  const [draft, setDraft] = useState(null); // the text being edited, or null
+  const [editErrors, setEditErrors] = useState([]);
   const production = options.mode === 'production';
 
   const built = useMemo(() => buildCompose(stack, options), [stack, options]);
@@ -205,7 +210,7 @@ export default function ExportDialog() {
       files: [
         { key: 'compose', name: 'docker-compose.yml', text: built.yaml, kind: 'yaml' },
         ...(built.env ? [
-          { key: 'env', name: '.env', text: built.env, kind: 'env', note: 'Contains real secret values from this canvas. The zip bundle leaves it out; the USB release can carry it.' },
+          { key: 'env', name: '.env', text: built.env, kind: 'env', edit: production ? { root: true } : null, note: 'Contains real secret values from this canvas. The zip bundle leaves it out; the USB release can carry it.' },
           { key: 'example', name: '.env.example', text: built.envExample, kind: 'env', note: 'Lists every secret the compose file itself reads, with the values left blank. Safe to commit.' },
         ] : []),
       ],
@@ -217,6 +222,8 @@ export default function ExportDialog() {
         name: f.name,
         text: f.text,
         kind: 'env',
+        edit: production ? { service: f.service } : null,
+        changed: Object.keys(productionEnv(stack, f.service)),
         note: f.secrets
           ? `Read by ${f.service} when it starts. Holds ${f.secrets} secret value${f.secrets === 1 ? '' : 's'}: the zip bundle carries this file with them blanked, the USB release can carry it as shown.`
           : `Read by ${f.service} when it starts. It holds no secret values.`,
@@ -259,6 +266,14 @@ export default function ExportDialog() {
     download(`${folder}.zip`, zipSync({ [folder]: entries }), 'application/zip');
   };
   const current = files.find((f) => f.key === file) || files[0];
+  const editing = draft !== null && Boolean(current.edit);
+  const stopEditing = () => { setDraft(null); setEditErrors([]); };
+  const saveEdit = () => {
+    const result = current.edit.root ? editRootEnv(stack, draft, options) : editServiceEnv(stack, current.edit.service, draft, options);
+    if (result.errors) { setEditErrors(result.errors); return; }
+    setStackField('production', result.production);
+    stopEditing();
+  };
   const html = useMemo(() => (current.kind === 'text' ? esc(current.text) : highlight(current.text, current.kind)), [current.text, current.kind]);
   const counts = { error: 0, warn: 0, info: 0 };
   built.issues.forEach((i) => { counts[i.level] += 1; });
@@ -358,7 +373,10 @@ export default function ExportDialog() {
                     <div key={g.label} className="file-group">
                       <span className="file-group-label">{g.label}</span>
                       {g.files.map((f) => (
-                        <button type="button" key={f.key} aria-current={current.key === f.key ? 'true' : undefined} className={`mono${current.key === f.key ? ' is-on' : ''}`} onClick={() => setFile(f.key)} title={f.name}>{f.name}</button>
+                        <button type="button" key={f.key} aria-current={current.key === f.key ? 'true' : undefined} className={`mono${current.key === f.key ? ' is-on' : ''}`} onClick={() => { setFile(f.key); stopEditing(); }} title={f.changed?.length ? `${f.name}: edited for production` : f.name}>
+                          <span>{f.name}</span>
+                          {f.changed?.length ? <i className="file-edited" aria-label="edited for production" /> : null}
+                        </button>
                       ))}
                     </div>
                   ))}
@@ -366,11 +384,38 @@ export default function ExportDialog() {
                 <div className="file-pane">
                   <div className="file-pane-head">
                     <span className="mono file-pane-name">{current.name}</span>
-                    <button type="button" className="btn btn-small" onClick={onCopy}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? 'Copied' : 'Copy'}</button>
-                    <button type="button" className="btn btn-small" onClick={() => download(current.name.split('/').pop(), current.text)}><Download size={14} />Download</button>
+                    {editing ? (
+                      <>
+                        <button type="button" className="btn btn-small" onClick={stopEditing}>Cancel</button>
+                        <button type="button" className="btn btn-small btn-primary" onClick={saveEdit}><Check size={14} />Save</button>
+                      </>
+                    ) : (
+                      <>
+                        {current.edit ? <button type="button" className="btn btn-small" onClick={() => { setDraft(current.text); setEditErrors([]); }}><Pencil size={14} />Edit</button> : null}
+                        <button type="button" className="btn btn-small" onClick={onCopy}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? 'Copied' : 'Copy'}</button>
+                        <button type="button" className="btn btn-small" onClick={() => download(current.name.split('/').pop(), current.text)}><Download size={14} />Download</button>
+                      </>
+                    )}
                   </div>
-                  {current.note ? <p className="file-note">{current.note}</p> : null}
-                  <pre className="code" tabIndex={0}><code dangerouslySetInnerHTML={{ __html: html }} /></pre>
+                  {editing ? (
+                    <p className="file-note">
+                      One <span className="mono">NAME=value</span> per line. What you change here is used for production only: the downloads, the zip and the USB release.
+                      The canvas and this machine keep their own values.{current.edit.service ? ' A service that refers to a value you change gets the new one too.' : ''}
+                    </p>
+                  ) : current.changed?.length ? (
+                    <p className="file-note file-note-edited">
+                      <span>
+                        Edited for production: <span className="mono">{current.changed.join(', ')}</span>. The canvas and this machine keep their own values.
+                      </span>
+                      <button type="button" className="btn btn-small" onClick={() => setStackField('production', clearProductionEnv(stack, current.edit.service))}><RotateCcw size={13} />Use the canvas values</button>
+                    </p>
+                  ) : current.note ? <p className="file-note">{current.note}</p> : null}
+                  {editErrors.map((e, i) => <p key={i} className="finding finding-error">{e.message}</p>)}
+                  {editing ? (
+                    <textarea className="code file-editor" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} autoCapitalize="off" autoCorrect="off" aria-label={`Contents of ${current.name}`} autoFocus />
+                  ) : (
+                    <pre className="code" tabIndex={0}><code dangerouslySetInnerHTML={{ __html: html }} /></pre>
+                  )}
                 </div>
               </div>
               <div className="export-actions">
