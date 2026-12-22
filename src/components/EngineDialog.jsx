@@ -467,8 +467,9 @@ function Images() {
   const check = async () => {
     setChecking(true);
     try {
-      const { results } = await api.imageUpdates((data?.images || []).flatMap((img) => img.tags));
-      setUpdates(results);
+      // Only the images listed are asked about, so a filter keeps the others to this machine.
+      const { results } = await api.imageUpdates(rows.map((r) => r.ref));
+      setUpdates((old) => ({ ...(old || {}), ...results }));
       const newer = Object.values(results).filter((r) => r.status === 'newer').length;
       notify(newer ? `${plural(newer, 'image')} can be updated.` : 'Every image that could be checked is up to date.', newer ? 'info' : 'ok');
     } catch (err) {
@@ -495,11 +496,11 @@ function Images() {
     <div className="engine-pane">
       <div className="engine-tools">
         <Filter value={query} onChange={setQuery} placeholder="Filter by name or tag" />
-        <button type="button" className="btn" disabled={checking} onClick={check} title="Docker asks each image's registry whether its tag now points at a newer image. Only the image names are sent."><RefreshCw size={14} />{checking ? 'Asking the registries…' : 'Check for updates'}</button>
+        <button type="button" className="btn" disabled={checking || !rows.length} onClick={check} title="Docker asks the registry of each image listed whether its tag now points at a newer image. Only the image names are sent."><RefreshCw size={14} />{checking ? 'Asking the registries…' : query.trim() ? `Check these ${rows.length} for updates` : 'Check for updates'}</button>
       </div>
       <p className="field-hint">
         {plural(data.images.length, 'image')}, {bytes(total)} on disk{data.untagged ? `, and ${plural(data.untagged, 'unnamed leftover')} (clean those up from Overview)` : ''}.
-        {' '}Checking for updates makes Docker contact the registries the images came from; nothing else in Quay does that on its own.
+        {' '}Checking for updates sends the name of each image listed to its registry (Docker Hub when the name has none), also for images built here. Filter the list first to check only some. Nothing else in Quay contacts a registry on its own.
       </p>
       {rows.length ? (
         <ul className="engine-list">

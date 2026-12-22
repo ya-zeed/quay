@@ -151,7 +151,7 @@ export function updateStatus(repoDigests, remoteDigest) {
 /** Turns a registry error into one plain sentence. */
 export function registryProblem(message = '') {
   const text = String(message);
-  if (/unauthorized|authentication required|denied|401|403/i.test(text)) return 'The registry asks for a login, or the image is private.';
+  if (/unauthorized|authentication required|denied|401|403/i.test(text)) return 'The registry has no such image, or it needs a login. This is normal for an image built on this machine.';
   if (/not found|manifest unknown|404/i.test(text)) return 'The registry no longer has this tag.';
   if (/timeout|timed out|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|no such host|connection refused|network/i.test(text)) return 'The registry could not be reached from this machine.';
   return text.split('\n')[0].slice(0, 160) || 'The registry did not answer.';

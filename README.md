@@ -157,6 +157,8 @@ Windows). Set `DOCKER_HOST` to point it somewhere else.
     registry whether its tag now points at a newer image. A service on the canvas
     with a newer image gets a "Pull and redeploy" button. This is the only place
     Quay makes Docker contact a registry without a deploy, and only on that click.
+    It sends the names of the images listed, also of images built here, so filter
+    the list first to check only some.
   - **Volumes** and **Networks**: size, who uses them, which are orphaned, and
     removal one at a time.
 - **My templates**: right-click a service → Save as a template. It then appears in

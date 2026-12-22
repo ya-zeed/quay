@@ -106,9 +106,11 @@ try {
 
   const { results } = await imageUpdates([IMAGE, 'quay-check/local:1', 'quay-check/missing:1']);
   assert.equal(results[IMAGE].status, 'current', JSON.stringify(results[IMAGE]));
-  assert.equal(results['quay-check/local:1'].status, 'local');
+  // A name that exists only here: older Docker says so itself; with the containerd image
+  // store the registry is asked and has nothing to compare with. Never "newer".
+  assert.ok(['local', 'unknown'].includes(results['quay-check/local:1'].status), JSON.stringify(results['quay-check/local:1']));
   assert.equal(results['quay-check/missing:1'].status, 'missing');
-  step('update check: a freshly pulled image is current, a local name has nothing to compare');
+  step(`update check: a freshly pulled image is current; a local name is "${results['quay-check/local:1'].status}"`);
 
   await removeImage('quay-check/local:1');
   assert.equal(docker('images', '-q', 'quay-check/local:1'), '');

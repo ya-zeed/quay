@@ -92,6 +92,7 @@ test('an image is newer only when the registry digest is not one of the local on
   assert.equal(updateStatus([], 'sha256:ccc'), 'local');
   assert.equal(updateStatus(['redis@sha256:aaa'], ''), 'unknown');
   assert.match(registryProblem('unauthorized: authentication required'), /login/);
+  assert.match(registryProblem('pull access denied for shop/api, repository does not exist or may require authorization'), /built on this machine/);
   assert.match(registryProblem('manifest unknown'), /no longer has/);
   assert.match(registryProblem('dial tcp: lookup registry-1.docker.io: no such host'), /could not be reached/);
 });
