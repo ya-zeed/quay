@@ -42,9 +42,6 @@ create the database and the user, then **Connect a service** → the NanoMDM car
 writes the address to the variable the flag reads and adds `sslmode=disable`. NanoMDM
 does not create its tables; load the `schema.sql` from NanoMDM's `storage/pgsql` folder
 into a new database once.
-  For MinIO, Connect writes an S3 endpoint (`S3_ENDPOINT=http://minio:9000`) for the
-  AWS SDK, or with **The MinIO client** the separate `MINIO_ENDPOINT` (host name
-  alone), `MINIO_PORT` and `MINIO_USE_SSL` that the `minio` package needs.
 
 ### With Node.js
 
@@ -134,6 +131,9 @@ Windows). Set `DOCKER_HOST` to point it somewhere else.
   - Every database, cache and broker: **Connect a service** writes the address into
     another service as one URL or as separate host, port, user and password variables,
     and draws the link. Values are references, so a password changed later follows.
+    For MinIO it writes an S3 endpoint (`S3_ENDPOINT=http://minio:9000`) for the AWS
+    SDK, or with **The MinIO client** the separate `MINIO_ENDPOINT` (host name alone),
+    `MINIO_PORT` and `MINIO_USE_SSL` that the `minio` package needs.
   - NestJS and Node.js: point the app's OpenTelemetry exporter at a collector on the
     canvas, or add the keys for NestJS Observe (a hosted service: telemetry leaves
     your servers).
