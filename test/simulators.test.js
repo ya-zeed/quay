@@ -278,3 +278,20 @@ test('Quay finds the database NanoMDM uses, and can give it one of its own', asy
   nano.command = '-storage filekv -dsn /db';
   assert.equal(nanoDatabase(stack, nano), null);
 });
+
+test('a redirect says where it led, without the query', async () => {
+  const http = await import('node:http');
+  const { call } = await import('../simulators/common.mjs');
+  const server = http.createServer((req, res) => {
+    if (req.url === '/ok') { res.end('fine'); return; }
+    res.writeHead(302, { location: req.url === '/a' ? '/ok' : 'http://127.0.0.1:1/login?token=s3cret' });
+    res.end();
+  }).listen(0, '127.0.0.1');
+  await new Promise((r) => { server.once('listening', r); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const answer = await call(`${base}/a`);
+  assert.equal(answer.body.toString(), 'fine');
+  assert.equal(answer.redirected, `${base}/ok`);
+  await assert.rejects(call(`${base}/b`), (err) => /sent the phone on to http:\/\/127\.0\.0\.1:1\/login\. Nothing is listening at 127\.0\.0\.1:1/.test(err.message) && !/s3cret/.test(err.message));
+  server.close();
+});

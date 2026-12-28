@@ -171,7 +171,14 @@ export async function call(url, { method = 'GET', headers = {}, body, identity, 
       req.end(body);
     });
     if ([301, 302, 303, 307, 308].includes(answer.status) && answer.headers.location && hops < 5) {
-      return await call(new URL(answer.headers.location, target).href, { method: answer.status === 303 ? 'GET' : method, headers, body: answer.status === 303 ? undefined : body, identity, trust, timeout, hops: hops + 1, insecure });
+      const next = new URL(answer.headers.location, target);
+      // Shown without its query, which may carry a token.
+      const to = `${next.origin}${next.pathname}`;
+      try {
+        return { redirected: to, ...(await call(next.href, { method: answer.status === 303 ? 'GET' : method, headers, body: answer.status === 303 ? undefined : body, identity, trust, timeout, hops: hops + 1, insecure })) };
+      } catch (err) {
+        throw Object.assign(new Error(`${target.host} answered, and sent the phone on to ${to}. ${err.message}`), { redirected: to });
+      }
     }
     return answer;
   } catch (err) {

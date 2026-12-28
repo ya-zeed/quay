@@ -192,6 +192,9 @@ async function findProfile(id) {
       throw new Error(`The phone could not open ${what}, ${url}. ${err.message}`);
     }
     if (answer.status !== 200) throw new Error(`${url} answered ${answer.status} instead of an enrolment profile. ${snippet(answer.body)}`.trim());
+    if (/html/i.test(answer.headers['content-type'] || '') || /^\s*<(!doctype html|html)/i.test(answer.body.toString('utf8', 0, 200))) {
+      throw new Error(`${url} answered with a web page instead of an enrolment profile${answer.redirected ? `, after sending the phone on to ${answer.redirected}` : ''}. A person signs in on such a page; the simulated phone cannot. Give it the address that returns the profile itself.`);
+    }
     if (answer.untrusted) sim.say('A real iPhone would refuse this server’s certificate', { ok: false, detail: answer.untrusted });
     return { profile: readProfile(answer.body), what };
   };
