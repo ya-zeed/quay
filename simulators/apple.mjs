@@ -313,7 +313,7 @@ sim.facts = {
 function tokenFile(certificate) {
   const text = JSON.stringify(m.dep);
   const inside = `Content-Type: text/plain;charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n-----BEGIN MESSAGE-----\r\n${text}\r\n-----END MESSAGE-----\r\n`;
-  const secret = encryptFor(certificate.raw, Buffer.from(inside), false).toString('base64').match(/.{1,76}/g).join('\r\n');
+  const secret = encryptFor(certificate.raw, Buffer.from(inside), 'aes256').toString('base64').match(/.{1,76}/g).join('\r\n');
   return `Content-Type: application/pkcs7-mime; name="smime.p7m"; smime-type=enveloped-data\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename="smime.p7m"\r\nContent-Description: S/MIME Encrypted Message\r\n\r\n${secret}\r\n`;
 }
 sim.actions.token = (body) => {

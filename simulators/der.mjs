@@ -195,17 +195,19 @@ export function openMessage(der) {
   };
 }
 
-export function encryptFor(certDer, content, aes = true) {
+/** Encrypts `content` so that only the owner of the certificate reads it, with 'aes256', 'aes128' or 'des3'. */
+export function encryptFor(certDer, content, method = 'aes128') {
   const { serial, issuer } = certFields(certDer);
-  const key = crypto.randomBytes(aes ? 16 : 24);
-  const iv = crypto.randomBytes(aes ? 16 : 8);
-  const cipher = crypto.createCipheriv(aes ? 'aes-128-cbc' : 'des-ede3-cbc', key, iv);
+  const [name, size, block] = { aes256: ['aes-256-cbc', 32, 16], aes128: ['aes-128-cbc', 16, 16], des3: ['des-ede3-cbc', 24, 8] }[method];
+  const key = crypto.randomBytes(size);
+  const iv = crypto.randomBytes(block);
+  const cipher = crypto.createCipheriv(name, key, iv);
   const secret = Buffer.concat([cipher.update(content), cipher.final()]);
   const wrapped = crypto.publicEncrypt({ key: new crypto.X509Certificate(certDer).publicKey, padding: crypto.constants.RSA_PKCS1_PADDING }, key);
   return seq(oid(OID.enveloped), tlv(0xa0, seq(
     int(0),
     set(seq(int(0), seq(issuer, serial), seq(oid(OID.rsa), nul()), octet(wrapped))),
-    seq(oid(OID.data), seq(oid(aes ? OID.aes128 : OID.des3), octet(iv)), tlv(0x80, secret)),
+    seq(oid(OID.data), seq(oid(OID[method]), octet(iv)), tlv(0x80, secret)),
   )));
 }
 

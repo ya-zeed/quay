@@ -173,7 +173,7 @@ test('signed and encrypted messages open again', () => {
   assert.equal(opened.content.toString(), 'hello');
   assert.ok(opened.certs[0].equals(der));
   assert.equal(openMessage(signMessage({ content: Buffer.from('hello'), cert, key, detached: true })).content.length, 0);
-  for (const aes of [true, false]) assert.equal(decryptWith(key, encryptFor(der, Buffer.from('secret'), aes)).toString(), 'secret');
+  for (const method of ['aes256', 'aes128', 'des3', undefined]) assert.equal(decryptWith(key, encryptFor(der, Buffer.from('secret'), method)).toString(), 'secret');
 });
 
 test('property lists keep their types', () => {

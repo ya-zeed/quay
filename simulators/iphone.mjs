@@ -84,7 +84,7 @@ async function scep(payload, trust) {
   const own = makeCertificate({ subject, key, days: 1 });
   const transaction = crypto.createHash('sha256').update(request).digest('hex');
   const message = signMessage({
-    content: encryptFor(target, request, /AES|SCEPStandard/i.test(caps)), cert: own, key,
+    content: encryptFor(target, request, /AES|SCEPStandard/i.test(caps) ? 'aes128' : 'des3'), cert: own, key,
     attributes: [[`${PKI}2`, printable('19')], [`${PKI}5`, octet(crypto.randomBytes(16))], [`${PKI}7`, printable(transaction)]],
   });
   const answer = /POSTPKIOperation|SCEPStandard/i.test(caps)
