@@ -1,5 +1,6 @@
 // The optional three-tier view: every service belongs to the presentation, application or
 // data tier, and the canvas can line the cards up in those three columns.
+import { SIM_KINDS } from './simulators.js';
 import { KINDS } from './templates.js';
 
 export const TIERS = [
@@ -8,6 +9,11 @@ export const TIERS = [
   { id: 'data', label: 'Data', hint: 'Databases, caches and message brokers' },
 ];
 
+// The simulators are no part of the system itself, so they get a frame of their own under the tiers.
+export const SIM_LANE = { id: 'simulators', label: 'Simulators', hint: 'For testing on this machine, never in production' };
+const LANES = [...TIERS, SIM_LANE];
+export const laneLabel = (id) => LANES.find((t) => t.id === id)?.label || '';
+
 const PRESENTATION = new Set(['angular', 'proxy', 'nginx']);
 const DATA = new Set(['postgres', 'mysql', 'mariadb', 'mongo', 'redis', 'mqtt', 'rabbitmq', 'nats', 'meilisearch', 'clickhouse', 'minio']);
 
@@ -15,6 +21,7 @@ const DATA = new Set(['postgres', 'mysql', 'mariadb', 'mongo', 'redis', 'mqtt', 
 export function defaultTier(kind) {
   if (PRESENTATION.has(kind)) return 'presentation';
   if (DATA.has(kind)) return 'data';
+  if (SIM_KINDS.includes(kind)) return SIM_LANE.id;
   return 'application';
 }
 
@@ -26,6 +33,8 @@ export function tierOf(svc) {
 const COLUMN = 330; // a card plus the gap beside it
 const ROW = 190; // a card plus the gap under it
 const TIER_GAP = 130; // extra room between two tiers, for the frames and the lines
+const LANE_GAP = 120; // extra room above the simulators, for their frame and its title
+const LANE_WIDTH = 4; // simulators in a row
 const TALLEST = 5; // cards in a column before a tier grows a second column
 
 /** Lines the services up as three tiers, left to right, keeping each tier's top-to-bottom order. */
@@ -43,11 +52,52 @@ export function tierLayout(services) {
     // An empty tier keeps its column, so the other two do not slide into its place.
     x += columns * COLUMN + TIER_GAP;
   }
+  return placeSimulators(services);
+}
+
+// Each phone next to the server it talks to, so the lines between them stay short.
+const LANE_ORDER = ['iphone', 'apple-server', 'samsung', 'google-server'];
+const isInLane = (s) => tierOf(s) === SIM_LANE.id;
+
+/** Lines the simulators up in rows under everything else. */
+function placeSimulators(services) {
+  const rest = services.filter((s) => !isInLane(s));
+  const left = rest.length ? Math.min(...rest.map((s) => s.position.x)) : 0;
+  const top = rest.length ? Math.max(...rest.map((s) => s.position.y)) + ROW + LANE_GAP : 0;
+  services.filter(isInLane)
+    .sort((a, b) => LANE_ORDER.indexOf(a.kind) - LANE_ORDER.indexOf(b.kind))
+    .forEach((s, i) => { s.position = { x: left + (i % LANE_WIDTH) * COLUMN, y: top + Math.floor(i / LANE_WIDTH) * ROW }; });
   return services;
+}
+
+/**
+ * Moves the simulators back under the tiers when one of them sits among the other cards, as
+ * after adding a card or opening a canvas from before they had a frame of their own. A row
+ * the user dragged clear of the tiers stays there. Returns true when cards moved.
+ */
+export function keepSimulatorsApart(services) {
+  const sims = services.filter(isInLane);
+  const rest = services.filter((s) => !isInLane(s));
+  if (!sims.length || !rest.length) return false;
+  const span = (list, axis) => [Math.min(...list.map((s) => s.position[axis])), Math.max(...list.map((s) => s.position[axis]))];
+  const meet = (axis, size) => {
+    const [a, b] = span(sims, axis);
+    const [c, d] = span(rest, axis);
+    return a < d + size && c < b + size;
+  };
+  if (!meet('x', COLUMN) || !meet('y', ROW)) return false;
+  placeSimulators(services);
+  return true;
 }
 
 /** Where a new card goes while the tier view is on: under the last card of its tier. */
 export function tierSlot(services, tier) {
+  if (tier === SIM_LANE.id && services.length) {
+    // Among the other cards, so that keepSimulatorsApart() lines the whole row up again.
+    const rest = services.filter((s) => !isInLane(s));
+    if (rest.length) return { x: Math.min(...rest.map((s) => s.position.x)), y: Math.max(...rest.map((s) => s.position.y)) };
+    return { x: Math.max(...services.map((s) => s.position.x)) + COLUMN, y: services[0].position.y };
+  }
   const members = services.filter((s) => tierOf(s) === tier);
   if (members.length) {
     const left = Math.min(...members.map((s) => s.position.x));

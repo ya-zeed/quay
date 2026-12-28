@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Background, BackgroundVariant, Controls, ReactFlow, ViewportPortal, getViewportForBounds, useNodesInitialized, useNodesState, useReactFlow } from '@xyflow/react';
 import { isUp, statusOf } from '../../shared/runtime.js';
-import { TIERS, tierOf } from '../../shared/tiers.js';
+import { SIM_LANE, TIERS, tierOf } from '../../shared/tiers.js';
 import { useStore } from '../store.js';
 import ServiceNode from './ServiceNode.jsx';
 
@@ -130,10 +130,11 @@ export default function Canvas() {
 
   // The three tier frames, drawn behind the cards. Each frame wraps the cards of its tier,
   // so it follows them when they are dragged; all three share the same top and bottom.
+  // The simulators have a frame of their own.
   const lanes = useMemo(() => {
     if (!tiersOn) return [];
     const tierById = new Map(services.map((s) => [s.id, tierOf(s)]));
-    const boxes = TIERS.map((tier) => {
+    const box = (tier) => {
       const members = nodes.filter((n) => tierById.get(n.id) === tier.id);
       if (!members.length) return null;
       return {
@@ -144,10 +145,12 @@ export default function Canvas() {
         top: Math.min(...members.map((n) => n.position.y)) - 78,
         bottom: Math.max(...members.map((n) => n.position.y + (n.measured?.height || 150))) + 28,
       };
-    }).filter(Boolean);
+    };
+    const boxes = TIERS.map(box).filter(Boolean);
+    const sims = box(SIM_LANE);
     const top = Math.min(...boxes.map((b) => b.top));
     const bottom = Math.max(...boxes.map((b) => b.bottom));
-    return boxes.map((b) => ({ ...b, top, bottom }));
+    return [...boxes.map((b) => ({ ...b, top, bottom })), ...(sims ? [sims] : [])];
   }, [tiersOn, nodes, services]);
 
   const lanesRef = useRef(lanes);

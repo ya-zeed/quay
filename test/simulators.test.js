@@ -191,3 +191,24 @@ test('a generated file that Compose copied in is not reported as missing storage
   assert.deepEqual(findDrift(want, { ...actual, configMark: '' }, svc).map((d) => d.field), ['storage']);
   assert.deepEqual(findDrift(want, { ...actual, configMark: 'abc', mounts: [] }, svc).map((d) => d.field), ['storage']);
 });
+
+test('in the tier view the simulators have a row of their own under the tiers', async () => {
+  const { keepSimulatorsApart, tierLayout, tierOf } = await import('../shared/tiers.js');
+  const stack = simulated();
+  tierLayout(stack.services);
+  const sims = stack.services.filter((s) => tierOf(s) === 'simulators');
+  const rest = stack.services.filter((s) => tierOf(s) !== 'simulators');
+  assert.deepEqual([...sims].sort((a, b) => a.position.x - b.position.x).map((s) => s.id), ['iphone', 'apple-server', 'samsung', 'google-server']);
+  assert.equal(new Set(sims.map((s) => s.position.y)).size, 1);
+  assert.ok(sims[0].position.y > Math.max(...rest.map((s) => s.position.y)) + 190);
+  assert.equal(keepSimulatorsApart(stack.services), false, 'a tidy canvas is left alone');
+
+  // Dragged clear of the tiers: stays. Among them, as in older canvases: goes back under.
+  for (const s of sims) s.position.y += 900;
+  assert.equal(keepSimulatorsApart(stack.services), false);
+  byId(stack, 'iphone').position = { ...byId(stack, 'nanomdm').position };
+  assert.equal(keepSimulatorsApart(stack.services), true);
+  assert.ok(byId(stack, 'iphone').position.y > byId(stack, 'nanomdm').position.y + 190);
+  byId(stack, 'iphone').tier = 'application';
+  assert.equal(tierOf(byId(stack, 'iphone')), 'application', 'a tier chosen by hand wins');
+});

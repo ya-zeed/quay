@@ -269,6 +269,7 @@ yes, no or not yet for each, and lists what arrived and the conversation.
 
 Good to know:
 
+- In the three-tier view the simulators sit in a frame of their own under the tiers.
 - **Never in production.** Exports for production and USB releases leave out the
   simulators, their lines and their certificate.
 - While a service is sent to a simulator, it does not reach real phones. **Back to

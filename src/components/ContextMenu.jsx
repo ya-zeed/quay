@@ -6,6 +6,7 @@ import {
 import { KINDS } from '../../shared/templates.js';
 import { isUp, statusOf } from '../../shared/runtime.js';
 import { TIERS, tierOf } from '../../shared/tiers.js';
+import { isSimulator } from '../../shared/simulators.js';
 import { canManage } from '../../shared/manage.js';
 import { useStore } from '../store.js';
 import { copyText } from '../format.js';
@@ -51,7 +52,7 @@ function useItems(menu, view, setView) {
       { label: 'Copy name', icon: Copy, onSelect: async () => { if (await copyText(svc.id)) s.notify(`Copied “${svc.id}”.`); } },
       // With the tier view on, a service can be sent to another tier from here.
       ...(s.stack.layout === 'tiers'
-        ? [SEP, ...TIERS.filter((t) => t.id !== tierOf(svc)).map((t) => ({ label: `Move to the ${t.label.toLowerCase()} tier`, icon: Columns3, onSelect: () => s.setTier(svc.id, t.id) }))]
+        ? [SEP, ...TIERS.filter((t) => t.id !== tierOf(svc)).map((t) => ({ label: `Move to the ${t.label.toLowerCase()} tier`, icon: Columns3, onSelect: () => s.setTier(svc.id, t.id) })), ...(isSimulator(svc) && svc.tier ? [{ label: 'Move back to the simulators', icon: Columns3, onSelect: () => s.setTier(svc.id, '') }] : [])]
         : []),
       SEP,
       ...(c ? [{ label: 'Remove container', confirm: 'Click again to remove the container', icon: Trash2, danger: true, disabled: !connected || busy, onSelect: () => s.removeContainer(svc.id) }] : []),

@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import YAML from 'yaml';
 import { ClipboardPaste, Eye, EyeOff, HardDrive, Link2, Lock, LockOpen, Maximize2, Minimize2, Play, Plus, Rocket, RotateCw, Square, Trash2, X } from 'lucide-react';
 import { KINDS } from '../../shared/templates.js';
-import { TIERS, defaultTier } from '../../shared/tiers.js';
+import { TIERS, defaultTier, laneLabel } from '../../shared/tiers.js';
 import { looksSecret } from '../../shared/compose.js';
 import { STATUS_TEXT, STATUS_TONE, activityFor, certLevel, certTimeLeft, findPortConflicts, findProblems, healthCommand, isUp, probeName, statusOf } from '../../shared/runtime.js';
 import { useStore } from '../store.js';
@@ -630,7 +630,7 @@ function Settings({ svc }) {
       <section>
         <Field label="Tier" hint="Where this service sits in the three-tier view. Switch that view on with Tiers in the top bar.">
           <select className="input" value={svc.tier || ''} onChange={(e) => setTier(svc.id, e.target.value)}>
-            <option value="">Automatic ({TIERS.find((t) => t.id === defaultTier(svc.kind)).label})</option>
+            <option value="">Automatic ({laneLabel(defaultTier(svc.kind))})</option>
             {TIERS.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
           </select>
         </Field>

@@ -4,7 +4,7 @@ import { autoLayout } from '../shared/compose.js';
 import { STATUS_TONE, matchContainers, statusOf, isUp } from '../shared/runtime.js';
 import { avoidPortClashes, createService, duplicateService as copyOf, serviceFromImage, serviceFromTemplate, uniqueId } from '../shared/templates.js';
 import { hasSimulatorKit, isSimulator, linkNewSimulator, provideSimulators } from '../shared/simulators.js';
-import { tierLayout, tierOf, tierSlot } from '../shared/tiers.js';
+import { keepSimulatorsApart, tierLayout, tierOf, tierSlot } from '../shared/tiers.js';
 import { api, setUnauthorizedHandler } from './api.js';
 
 let saveTimer = null;
@@ -104,7 +104,10 @@ export const useStore = create((set, get) => {
     remember();
     set((s) => {
       const stack = structuredClone(s.stack);
+      const before = stack.services.length;
       fn(stack);
+      // A new card in the tier view may land on the simulators' row: move the row down.
+      if (stack.layout === 'tiers' && stack.services.length > before && keepSimulatorsApart(stack.services)) extra = { ...extra, layoutVersion: s.layoutVersion + 1 };
       return { stack, matched: matchContainers(stack, s.runtime.containers), saveState: 'saving', isStarter: false, canUndo: true, canRedo: false, ...extra };
     });
     scheduleSave();
@@ -197,6 +200,7 @@ export const useStore = create((set, get) => {
     async load(id) {
       try {
         const { id: stackId, stack, isStarter } = await api.loadStack(id || wantedStackId());
+        if (stack.layout === 'tiers') keepSimulatorsApart(stack.services);
         // The simulators' files, so a local file written here matches the one the server deploys.
         if (!hasSimulatorKit()) await api.simulators().then(provideSimulators, () => {});
         history.past = [];
@@ -599,7 +603,7 @@ export const useStore = create((set, get) => {
           stack.layout = 'tiers';
           tierLayout(stack.services);
         }, { layoutVersion: get().layoutVersion + 1, fitVersion: get().fitVersion + 1 });
-        notify('Arranged as presentation, application and data tiers. To move a service to another tier, right-click it.');
+        notify(`Arranged as presentation, application and data tiers${get().stack.services.some(isSimulator) ? ', with the simulators below' : ''}. To move a service to another tier, right-click it.`);
       } else {
         mutate((stack) => { stack.layout = 'free'; });
         notify('Tier frames are off. The cards stay where they are.');
