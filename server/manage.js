@@ -347,7 +347,7 @@ const stepCa = {
 // The simulated Apple and Google servers and phones. Each answers on a port inside its own
 // container, so nothing has to be published to read it.
 const SIM = 'http://127.0.0.1:8080/_sim';
-const SIM_ACTIONS = new Set(['checkin', 'enrol', 'erase', 'clear', 'signin', 'profile']);
+const SIM_ACTIONS = new Set(['checkin', 'enrol', 'erase', 'clear', 'signin', 'profile', 'token']);
 const simulator = {
   async info(container) {
     await containerEnv(container);

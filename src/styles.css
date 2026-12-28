@@ -829,3 +829,4 @@ button.chip { background: transparent; font-size: inherit; }
 
 .sim-steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; color: var(--ink-2); }
 .sim-steps p { margin-bottom: 7px; }
+.btn.is-disabled { opacity: 0.45; pointer-events: none; }

@@ -302,6 +302,9 @@ Good to know:
 - An address of this machine in your settings, such as `https://192.168.1.20:3333`, leads the
   simulators to the service on the canvas that publishes that port, when nothing answers
   there from inside Docker.
+- **A server that wants the MDM server token from Apple Business Manager** (`.p7m`): give the
+  server certificate to the Apple simulator's tab instead of Apple, and upload the file it
+  returns. The content token for apps (`.vpptoken`) is there as well.
 - **A server that shows a sign-in page before it gives the profile**: the iPhone's tab offers
   to open that page in your browser. Sign in there, then give the downloaded `.mobileconfig`
   to the phone.

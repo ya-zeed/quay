@@ -3,7 +3,7 @@
 // error reasons, and hands every accepted push to the simulated iPhone it is meant for.
 import crypto from 'node:crypto';
 import http2 from 'node:http2';
-import { keyPem, makeCertificate, newKey } from './der.mjs';
+import { encryptFor, keyPem, makeCertificate, newKey } from './der.mjs';
 import { STORE_HOSTS, STORE_PATHS, VPP_HOST, createStore } from './applestore.mjs';
 import { ca, call, createSim, forDisplay, listen, now, readBody, sendJson, sleep, stream } from './common.mjs';
 
@@ -204,7 +204,7 @@ async function dep(req, res, url) {
   };
   const all = Object.values(m.devices);
   const route = `${req.method} ${url.pathname}`;
-  if (route === 'GET /account') return answer({ server_name: 'Quay simulator', server_uuid: m.serverUuid, admin_id: 'admin@quay.invalid', facilitator_id: 'admin@quay.invalid', org_name: 'Quay simulator', org_email: 'admin@quay.invalid', org_phone: '000', org_address: 'Nowhere', org_type: 'org', org_version: 'v2' }, 'account details returned');
+  if (route === 'GET /account') return answer({ server_name: 'Quay simulator', server_uuid: m.serverUuid, admin_id: 'admin@quay.invalid', facilitator_id: 'admin@quay.invalid', org_name: 'Quay simulator', org_email: 'admin@quay.invalid', org_phone: '000', org_address: 'Nowhere', org_id: '1000000000', org_id_hash: crypto.createHash('sha256').update('quay-simulator').digest('hex'), org_type: 'org', org_version: 'v2' }, 'account details returned');
   if (route === 'POST /server/devices' || route === 'POST /devices/sync') {
     const sync = url.pathname === '/devices/sync';
     if (sync && !body.cursor) return refuse(400, 'CURSOR_REQUIRED', 'a sync needs the cursor of an earlier answer');
@@ -305,6 +305,28 @@ listen(sim, async (req, res, url) => {
 sim.facts = {
   dep: { label: 'DEP token (JSON)', value: JSON.stringify(m.dep), secret: true, hint: 'For a server that manages device assignment. With NanoDEP: PUT it to /v1/tokens/<name>. The simulated phones are the assigned devices.' },
   vpp: { label: 'VPP content token', value: m.vppToken, secret: true, hint: 'For Apps and Books, when your server has no content token. One from Apple Business Manager works too.' },
+};
+/**
+ * The server token file Apple Business Manager gives for a server certificate: the DEP token,
+ * encrypted for that certificate and wrapped the way a mail message is.
+ */
+function tokenFile(certificate) {
+  const text = JSON.stringify(m.dep);
+  const inside = `Content-Type: text/plain;charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n-----BEGIN MESSAGE-----\r\n${text}\r\n-----END MESSAGE-----\r\n`;
+  const secret = encryptFor(certificate.raw, Buffer.from(inside), false).toString('base64').match(/.{1,76}/g).join('\r\n');
+  return `Content-Type: application/pkcs7-mime; name="smime.p7m"; smime-type=enveloped-data\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename="smime.p7m"\r\nContent-Description: S/MIME Encrypted Message\r\n\r\n${secret}\r\n`;
+}
+sim.actions.token = (body) => {
+  let certificate;
+  try {
+    certificate = new crypto.X509Certificate(Buffer.from(body, 'base64'));
+  } catch {
+    return { problem: 'This file is not a certificate. Use the server certificate your server gives for Apple Business Manager (.pem, .crt or .cer).' };
+  }
+  if (certificate.publicKey.asymmetricKeyType !== 'rsa') return { problem: 'Apple Business Manager takes only certificates with an RSA key.' };
+  sim.receive({ id: 'depcert', name: certificate.subject.replace(/\n/g, ', ') || 'Server certificate', type: 'Server certificate for DEP', settings: { validUntil: certificate.validTo } });
+  sim.say('Made a server token file', { ok: true, detail: 'only the server that owns the certificate can open it' });
+  return { name: `Quay_simulator_Token_${now().slice(0, 10)}_smime.p7m`, content: tokenFile(certificate) };
 };
 sim.actions.clear = () => {
   sim.log.length = 0;

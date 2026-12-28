@@ -5,7 +5,7 @@ import { isUp, statusOf } from '../../shared/runtime.js';
 import { SIM_HOSTS, SIM_SETTINGS, addressesFor, simulatorClients, withSimulators } from '../../shared/simulators.js';
 import { api } from '../api.js';
 import { useStore } from '../store.js';
-import { clockTime, copyText, since } from '../format.js';
+import { clockTime, copyText, download, since } from '../format.js';
 import NanoTables from './NanoTables.jsx';
 
 const ABOUT = {
@@ -218,6 +218,56 @@ function Attest({ svc, stack }) {
   );
 }
 
+async function asBase64(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let text = '';
+  for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(text);
+}
+
+/** The two files a server gets from Apple Business Manager. */
+function Tokens({ containerId, vpp, onDone }) {
+  const notify = useStore((s) => s.notify);
+  const [busy, setBusy] = useState(false);
+  const make = async (file) => {
+    if (!file) return;
+    setBusy(true);
+    try {
+      const { name, content, problem } = (await api.manage(containerId, 'simulator', { action: 'token', content: await asBase64(file) })).message;
+      if (problem) notify(problem, 'bad');
+      else {
+        download(name, content, 'application/pkcs7-mime');
+        notify('Downloaded the server token. Upload it in your server.', 'ok');
+      }
+      await onDone();
+    } catch (err) {
+      notify(err.message, 'bad');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section>
+      <h3>Tokens from Apple Business Manager</h3>
+      <ol className="sim-steps">
+        <li><p>Download the server certificate from your own server, as you would for Apple Business Manager.</p></li>
+        <li>
+          <p>Give it to the simulator here. You get the MDM server token (.p7m) back.</p>
+          <label className={`btn btn-small${busy ? ' is-disabled' : ''}`}>
+            {busy ? 'Working…' : 'Choose the server certificate'}
+            <input type="file" className="sr-only" disabled={busy} onChange={(e) => { make(e.target.files[0]); e.target.value = ''; }} />
+          </label>
+        </li>
+        <li><p>Upload that file in your server. The simulated phones count as assigned to it already.</p></li>
+      </ol>
+      <div className="btn-row">
+        <button type="button" className="btn btn-small" onClick={() => download('quay-simulator.vpptoken', vpp, 'text/plain')}>Download the content token (.vpptoken)</button>
+      </div>
+      <p className="field-hint">The content token is for apps (VPP), and needs no certificate. Send your server to this simulator before you upload either, or it asks the real Apple and is refused.</p>
+    </section>
+  );
+}
+
 /** A server that shows a sign-in page before it gives the profile: the person does that part. */
 function SignIn({ containerId, onDone }) {
   const notify = useStore((s) => s.notify);
@@ -251,10 +301,7 @@ function SignIn({ containerId, onDone }) {
   };
   const take = async (file) => {
     if (!file) return;
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    let text = '';
-    for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
-    const { text: said, problem } = await act('profile', btoa(text));
+    const { text: said, problem } = await act('profile', await asBase64(file));
     notify(problem || said, problem ? 'bad' : 'ok');
     await onDone();
   };
@@ -380,6 +427,7 @@ export default function SimulatorPanel({ svc, container }) {
       ) : null}
 
       {server ? <Clients svc={svc} stack={stack} /> : null}
+      {svc.kind === 'apple-server' && running && state ? <Tokens containerId={containerId} vpp={state.facts.vpp?.value || ''} onDone={read} /> : null}
 
       {svc.kind === 'iphone' ? <Attest svc={svc} stack={stack} /> : null}
 

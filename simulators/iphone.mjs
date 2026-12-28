@@ -178,6 +178,9 @@ function readProfile(body) {
   return profile;
 }
 
+/** What a phone does out of its box: Apple says whether an organisation owns it, and which profile it gets. */
+const askApple = async () => JSON.parse((await call(`${APNS}/_sim/activate`, { method: 'POST', body: JSON.stringify({ serial: device.serial, model: device.name }) })).body).profile;
+
 /** Says what a server sent in place of a profile, with passwords and tokens left out. */
 function describeAnswer({ body, headers = {} }, err) {
   const type = String(headers['content-type'] || '').split(';')[0] || 'no content type';
@@ -219,6 +222,8 @@ async function findProfile(id) {
     }
   };
   if (ENROLL_URL) {
+    // The address set in Quay wins, but Apple still learns about the phone, so your server finds it.
+    if (APNS) await askApple().catch(() => {});
     try {
       return await fetchFrom(ENROLL_URL, { identity: id, headers: webHeaders() }, 'the enrolment address');
     } catch (err) {
@@ -227,7 +232,7 @@ async function findProfile(id) {
     }
   }
   if (APNS) {
-    const { profile } = JSON.parse((await call(`${APNS}/_sim/activate`, { method: 'POST', body: JSON.stringify({ serial: device.serial, model: device.name }) })).body);
+    const profile = await askApple();
     const anchors = (profile?.anchor_certs || []).map((c) => pem('CERTIFICATE', Buffer.from(c, 'base64')));
     // With a web page set, the phone opens that instead of asking the profile address.
     if (profile?.configuration_web_url) return fetchFrom(profile.configuration_web_url, { identity: id, headers: webHeaders(), trust: anchors }, 'the web page of Apple’s device assignment');
