@@ -364,6 +364,8 @@ test('a service made from a local image, and a duplicate, do not collide with wh
 
 test('every ready-made service has what it needs and none collides with another', async () => {
   const { KINDS, GROUPS, avoidPortClashes, createService, detectKind } = await import('../shared/templates.js');
+  const { isSimulator, provideSimulators, simulatorFromCommand } = await import('../shared/simulators.js');
+  provideSimulators({ files: { 'main.mjs': '' }, ca: { cert: '', key: '' } });
   const stack = { ...starterStack(), services: [] };
   for (const kind of Object.keys(KINDS)) {
     assert.ok(GROUPS.includes(KINDS[kind].group), `${kind} is in a known group`);
@@ -373,10 +375,13 @@ test('every ready-made service has what it needs and none collides with another'
     if (KINDS[kind].hidden || KINDS[kind].guide) continue;
     const svc = avoidPortClashes(createService(kind, stack.services.map((s) => s.id)), stack.services);
     stack.services.push(svc);
-    assert.ok(svc.ports.length, `${kind} publishes a port`);
+    // The simulated phones only call out, as real ones do.
+    if (!['iphone', 'samsung'].includes(kind)) assert.ok(svc.ports.length, `${kind} publishes a port`);
     assert.ok(svc.healthcheck || svc.probes.length, `${kind} has a health check or an outside check`);
     // An image-based template must be recognised again when it is imported from Docker.
-    if (svc.source.type === 'image') assert.equal(detectKind(svc.source.image), kind, `${svc.source.image} is detected as ${kind}`);
+    // Simulators run on a plain Node image, so their start command tells them apart.
+    if (isSimulator(svc)) assert.equal(simulatorFromCommand(svc.command), kind);
+    else if (svc.source.type === 'image') assert.equal(detectKind(svc.source.image), kind, `${svc.source.image} is detected as ${kind}`);
     // A page to open in the browser has to be one of the published ports.
     const web = KINDS[kind].web;
     if (typeof web === 'number') assert.ok(svc.ports.some((p) => String(p.container) === String(web)), `${kind} publishes its web port ${web}`);
@@ -385,6 +390,7 @@ test('every ready-made service has what it needs and none collides with another'
   assert.equal(new Set(hosts).size, hosts.length, 'no two services ask for the same host port');
 
   const built = buildCompose(stack, { mode: 'local', externalizeSecrets: false });
+  provideSimulators(null);
   assert.deepEqual(built.issues.filter((i) => i.level === 'error'), []);
   const doc = YAML.parse(built.yaml);
   assert.equal(Object.keys(doc.services).length, stack.services.length);

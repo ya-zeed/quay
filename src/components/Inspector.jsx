@@ -12,6 +12,8 @@ import LogsPanel from './LogsPanel.jsx';
 import MetricsCharts from './MetricsCharts.jsx';
 import ErrorBoundary from './ErrorBoundary.jsx';
 import ManagePanel from './ManagePanel.jsx';
+import SimulatorPanel from './SimulatorPanel.jsx';
+import { isSimulator } from '../../shared/simulators.js';
 import { canManage } from '../../shared/manage.js';
 import { ONCE_NAME, onceServiceName } from '../../shared/once.js';
 
@@ -85,6 +87,7 @@ const TerminalPanel = lazy(() => import('./TerminalPanel.jsx'));
 
 // Manage appears only for the kinds Quay knows how to administer.
 const tabsFor = (svc) => [
+  ...(isSimulator(svc) ? [['simulator', 'Simulator']] : []),
   ['overview', 'Overview'],
   ['variables', 'Variables'],
   ...(canManage(svc.kind) ? [['manage', 'Manage']] : []),
@@ -859,6 +862,7 @@ export default function Inspector() {
         ))}
       </nav>
       <ErrorBoundary area="This panel" compact resetKey={`${svc.id}:${shown}`}>
+        {shown === 'simulator' ? <SimulatorPanel key={`${svc.id}:${container?.id || 'none'}`} svc={svc} container={container} /> : null}
         {shown === 'overview' ? <Overview svc={svc} /> : null}
         {shown === 'variables' ? <Variables svc={svc} /> : null}
         {shown === 'manage' ? <ManagePanel key={`${svc.id}:${container?.id || 'none'}`} svc={svc} container={container} /> : null}

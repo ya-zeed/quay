@@ -119,7 +119,10 @@ export function findDrift(expected, actual, svc) {
   }
 
   const mounts = new Set(actual.mounts || []);
-  const missingMounts = (expected.volumes || []).map(volumeTarget).filter((t) => t && !mounts.has(t));
+  // Compose copies a generated file into the container instead of mounting it. The container's
+  // configuration mark says it was delivered, and tells when its text changed.
+  const delivered = new Set(actual.configMark ? (svc?.volumes || []).filter((v) => v.generated).map((v) => v.target) : []);
+  const missingMounts = (expected.volumes || []).map(volumeTarget).filter((t) => t && !mounts.has(t) && !delivered.has(t));
   if (missingMounts.length) out.push({ field: 'storage', detail: `Storage at ${missingMounts.slice(0, 3).join(', ')} is not mounted in the container.` });
 
   return out;

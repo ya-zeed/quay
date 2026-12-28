@@ -1,7 +1,8 @@
 // Service templates and the starter stack. Shared by the server and the browser.
+import { SIM_IMAGE, simCommand } from './simulators.js';
 
 // The order the Add window lists the groups in.
-export const GROUPS = ['Your apps', 'Databases', 'Messaging', 'Web and proxy', 'Tools', 'Monitoring', 'Identity and devices', 'Other'];
+export const GROUPS = ['Your apps', 'Databases', 'Messaging', 'Web and proxy', 'Tools', 'Monitoring', 'Identity and devices', 'Simulators', 'Other'];
 
 // `web` is the container port that serves a page a browser can open: a number, null for
 // services that do not speak HTTP, or left out to mean "the first published port".
@@ -35,6 +36,10 @@ export const KINDS = {
   keycloak: { label: 'Keycloak', group: 'Identity and devices', hint: 'Sign-in and single sign-on', color: '#7FB5E6', web: 8080, match: /keycloak/i },
   'step-ca': { label: 'step-ca', group: 'Identity and devices', hint: 'Private certificate authority', color: '#F2C230', web: null, match: /step-ca|smallstep/i },
   nanomdm: { label: 'NanoMDM', group: 'Identity and devices', hint: 'Apple device management', color: '#9FB3CC', match: /nanomdm|micromdm/i },
+  'apple-server': { label: 'Apple server', group: 'Simulators', hint: 'Stands in for APNs and device assignment', color: '#D5DDE8', web: null, match: null },
+  'google-server': { label: 'Google server', group: 'Simulators', hint: 'Stands in for Android management and FCM', color: '#6FA8F5', web: null, match: null },
+  iphone: { label: 'iPhone', group: 'Simulators', hint: 'Enrols, receives settings and answers', color: '#D5DDE8', web: null, match: null },
+  samsung: { label: 'Samsung', group: 'Simulators', hint: 'Enrols, receives settings and answers', color: '#8FA3FF', web: null, match: null },
   custom: { label: 'Service', group: 'Other', hint: 'Set the image yourself', color: '#5CC8E8', match: null },
 };
 
@@ -81,6 +86,16 @@ export function blankService(id, kind = 'custom') {
     position: { x: 0, y: 0 },
   };
 }
+
+// The programs come with Quay and are added when the stack is deployed: see simulators.js.
+// The servers are published on this machine only, for a backend that runs outside Docker.
+const simulator = (kind, id, hostPort) => ({
+  source: { type: 'image', image: SIM_IMAGE, context: '', dockerfile: '', target: '' },
+  command: simCommand(kind),
+  ports: hostPort ? [{ ...port(hostPort, 8080, 'dev'), hostIp: '127.0.0.1' }] : [],
+  volumes: [vol(`${id}-data`, '/data')],
+  healthcheck: hc('wget -qO- http://127.0.0.1:8080/health >/dev/null || exit 1', '5s', '5s', 5),
+});
 
 const TEMPLATES = {
   nestjs: (id) => ({
@@ -304,6 +319,10 @@ const TEMPLATES = {
     volumes: [vol('keycloak-data', '/opt/keycloak/data')],
     probes: [probe('http', 8080, '/')],
   }),
+  'apple-server': (id) => simulator('apple-server', id, 8180),
+  'google-server': (id) => simulator('google-server', id, 8181),
+  iphone: (id) => simulator('iphone', id),
+  samsung: (id) => simulator('samsung', id),
   custom: () => ({}),
 };
 

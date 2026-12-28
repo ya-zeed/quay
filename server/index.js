@@ -36,6 +36,8 @@ import { onceServiceName, onceTasks } from '../shared/once.js';
 import { attachTerminal } from './terminal.js';
 import { createStackStore, newStackId, StackError } from './stacks.js';
 import { createLibrary } from './library.js';
+import { loadSimulators } from './simulators.js';
+import { isSimulator } from '../shared/simulators.js';
 import { cleanup, cleanupPreview, engineOverview, guardSelf, imageUpdates, listNetworks, selfId, listVolumes, removeImage, removeNetwork, removeVolume } from './engine.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -65,6 +67,8 @@ fs.mkdirSync(dataDir, { recursive: true });
 const stacks = createStackStore(dataDir);
 // The user's own service templates, and the backup of everything above.
 const library = createLibrary(dataDir, stacks);
+// The simulated Apple and Google servers and phones.
+const simulators = loadSimulators(dataDir);
 
 // ---- who may talk to the API ----------------------------------------------------------------
 
@@ -190,10 +194,11 @@ onDockerChange(dropChecks);
 async function computeChecks(id) {
   const stack = stacks.read(id);
   const runtime = await getRuntime();
-  const result = { probes: {}, drift: {} };
+  const result = { probes: {}, drift: {}, sims: {} };
   if (!stack || !runtime.docker.connected) return result;
   const matched = matchContainers(stack, runtime.containers);
-  const composed = buildCompose(stack, { mode: 'local', externalizeSecrets: false, registryImages: false, logRotation: false }).composed.services;
+  const built = buildCompose(stack, { mode: 'local', externalizeSecrets: false, registryImages: false, logRotation: false });
+  const composed = built.composed.services;
   await Promise.all(
     stack.services.map(async (svc) => {
       const container = matched[svc.id];
@@ -205,14 +210,23 @@ async function computeChecks(id) {
         return;
       }
       const actual = actualConfig(inspect);
-      const drift = findDrift(composed[svc.id], actual, svc);
+      const full = built.stack.services.find((s) => s.id === svc.id);
+      const drift = findDrift(composed[svc.id], actual, full);
       // Routes and broker settings live in a generated file; the container carries the mark of
       // the file it was created with.
-      const mark = configFingerprint(svc);
-      if (mark && actual.configMark && mark !== actual.configMark) {
+      const mark = configFingerprint(full);
+      if ((full.simulated || '') !== actual.simulated) {
+        drift.push({ field: 'simulator', detail: full.simulated ? 'Its link to the simulators changed. Deploy it again to apply that.' : 'It is no longer linked to a simulator, but its container still talks to one. Deploy it again to send it back to the real servers.' });
+      } else if (mark && actual.configMark && mark !== actual.configMark) {
         drift.push({ field: 'configuration', detail: 'The generated configuration (routes or broker settings) changed since this container was created.' });
       }
       if (drift.length) result.drift[svc.id] = drift;
+      if (isSimulator(svc) && inspect.State?.Running) {
+        try {
+          const { checks } = await manageInfo(container.id, 'simulator');
+          result.sims[svc.id] = checks.map(({ id: check, title, state, detail }) => ({ id: check, title, state, detail }));
+        } catch { /* it is still starting */ }
+      }
       const probes = (svc.probes || []).filter((p) => p.type && p.port);
       if (probes.length && inspect.State?.Running) {
         result.probes[svc.id] = await Promise.all(probes.map((p) => runProbe(probeTarget(inspect, p.port, IN_DOCKER), p)));
@@ -245,6 +259,11 @@ app.get('/api/checks', wrap(async (req, res) => {
 
 app.get('/api/containers/:id/metrics', (req, res) => {
   res.json({ points: metricsFor(req.params.id) });
+});
+
+// What the page needs to write the same local file the server deploys.
+app.get('/api/simulators', (_req, res) => {
+  res.json(simulators);
 });
 
 // Certificates for services Quay configures for TLS.

@@ -1,3 +1,5 @@
+import { withoutSimulators } from './simulators.js';
+
 // Writes DEPLOY.md: what the production team has to prepare, in the order they need it.
 
 function startOrder(stack) {
@@ -15,8 +17,9 @@ function startOrder(stack) {
   return order;
 }
 
-export function buildHandoff(stack, options, built) {
+export function buildHandoff(canvas, options, built) {
   const production = options.mode === 'production';
+  const stack = production ? withoutSimulators(canvas) : canvas;
   const services = built.composed?.services || {};
   const lines = [];
   const add = (...l) => lines.push(...l);

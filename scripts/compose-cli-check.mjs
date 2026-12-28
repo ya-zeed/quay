@@ -6,7 +6,26 @@ import os from 'node:os';
 import path from 'node:path';
 import { buildCompose } from '../shared/compose.js';
 import { releaseOptions } from '../shared/release.js';
-import { starterStack } from '../shared/templates.js';
+import { createService, starterStack } from '../shared/templates.js';
+import { linkNewSimulator } from '../shared/simulators.js';
+import { loadSimulators } from '../server/simulators.js';
+
+const kitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'quay-ci-kit-'));
+loadSimulators(kitDir);
+fs.rmSync(kitDir, { recursive: true, force: true });
+
+// The starter stack with every simulator, and NanoMDM and a backend sent to them.
+function withSims() {
+  const stack = starterStack();
+  for (const kind of ['apple-server', 'google-server', 'iphone', 'samsung']) {
+    stack.services.push(createService(kind, stack.services.map((s) => s.id)));
+    linkNewSimulator(stack, kind);
+  }
+  const link = (from, to) => stack.services.find((s) => s.id === from).dependsOn.push({ service: to, condition: 'auto' });
+  link('nanomdm', 'apple-server');
+  link('api-2', 'google-server');
+  return stack;
+}
 
 // The starter stack with a run-once task before a service and one after it.
 function withTasks() {
@@ -29,6 +48,8 @@ for (const [label0, stack, options] of [
   ['env files ', starterStack(), { mode: 'production', envFiles: true }],
   ['run-once tasks ', withTasks(), { mode: 'production', envFiles: true }],
   ['run-once tasks, local ', withTasks(), { mode: 'local', externalizeSecrets: false, inlineGenerated: true }],
+  ['simulators, local ', withSims(), { mode: 'local', externalizeSecrets: false, inlineGenerated: true }],
+  ['simulators, production ', withSims(), { mode: 'production', envFiles: true }],
   ['release ', withTasks(), releaseOptions(withTasks(), '1.0.0')],
 ]) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'quay-ci-'));

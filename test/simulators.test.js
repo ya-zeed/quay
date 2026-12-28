@@ -1,0 +1,193 @@
+import { afterEach, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { decryptWith, encryptFor, makeCa, makeCertificate, newKey, openMessage, signMessage } from '../simulators/der.mjs';
+import { parsePlist, toPlist } from '../simulators/plist.mjs';
+import { buildCompose, parseCompose } from '../shared/compose.js';
+import { buildHandoff } from '../shared/handoff.js';
+import { buildRelease } from '../shared/release.js';
+import { SIM_CA_PATH, linkNewSimulator, provideSimulators, withSimulators, withoutSimulators } from '../shared/simulators.js';
+import { createService, starterStack } from '../shared/templates.js';
+
+const ca = makeCa();
+beforeEach(() => provideSimulators({ files: { 'main.mjs': 'console.log(`$HOME`)\n', 'apple.mjs': '// apple\n' }, ca }));
+afterEach(() => provideSimulators(null));
+
+const LOCAL = { mode: 'local', externalizeSecrets: false, inlineGenerated: true };
+const byId = (stack, id) => stack.services.find((s) => s.id === id);
+const link = (stack, from, to) => byId(stack, from).dependsOn.push({ service: to, condition: 'auto' });
+
+/** The starter stack with all four simulators, NanoMDM and api-2 sent to them. */
+function simulated() {
+  const stack = starterStack();
+  for (const kind of ['iphone', 'samsung', 'apple-server', 'google-server']) {
+    const svc = createService(kind, stack.services.map((s) => s.id));
+    stack.services.push(svc);
+    linkNewSimulator(stack, svc.id);
+  }
+  link(stack, 'nanomdm', 'apple-server');
+  link(stack, 'api-2', 'google-server');
+  return stack;
+}
+
+test('new simulators are linked to each other and to NanoMDM, whatever the order', () => {
+  const stack = simulated();
+  assert.deepEqual(byId(stack, 'iphone').dependsOn.map((d) => d.service), ['nanomdm', 'apple-server']);
+  assert.deepEqual(byId(stack, 'samsung').dependsOn.map((d) => d.service), ['google-server']);
+});
+
+test('adding a simulated server moves none of your own services to it', () => {
+  const stack = starterStack();
+  const apple = createService('apple-server', []);
+  stack.services.push(apple);
+  linkNewSimulator(stack, apple.id);
+  const { services } = buildCompose(stack, LOCAL).composed;
+  for (const [id, def] of Object.entries(services)) assert.equal(def.links, undefined, id);
+});
+
+test('a linked service reaches the simulator under the real names and trusts it', () => {
+  const { services, configs } = buildCompose(simulated(), LOCAL).composed;
+  assert.ok(services.nanomdm.links.includes('apple-server:api.push.apple.com'));
+  assert.ok(!services.nanomdm.links.some((l) => l.includes('googleapis')));
+  assert.ok(services['api-2'].links.includes('google-server:fcm.googleapis.com'));
+  assert.equal(services['api-2'].environment.NODE_EXTRA_CA_CERTS, SIM_CA_PATH);
+  assert.equal(services['api-1'].links, undefined);
+  assert.equal(services['api-1'].environment.NODE_EXTRA_CA_CERTS, undefined);
+  const mounted = services['api-2'].configs.find((c) => c.target === SIM_CA_PATH);
+  assert.equal(configs[mounted.source].content, ca.cert);
+  assert.equal(services['api-2'].labels['quay.simulator'], 'google-server');
+});
+
+test('the simulators find NanoMDM, its key and each other', () => {
+  const stack = simulated();
+  byId(stack, 'nanomdm').command += ' -cert-header X-Cert';
+  byId(stack, 'nanomdm').env.find((e) => e.key === 'NANOMDM_API_KEY').value = 'k3y';
+  const { services } = buildCompose(stack, LOCAL).composed;
+  assert.deepEqual(services['apple-server'].environment, { NANOMDM_URL: 'http://nanomdm:9000', NANOMDM_API_KEY: 'k3y' });
+  assert.deepEqual(services.iphone.environment, { APNS_URL: 'http://apple-server:8080', MDM_URL: 'http://nanomdm:9000/mdm', MDM_CERT_HEADER: 'X-Cert' });
+  assert.deepEqual(services.samsung.environment, { GOOGLE_URL: 'http://google-server:8080' });
+});
+
+test('an address the user set is kept', () => {
+  const stack = simulated();
+  byId(stack, 'iphone').env.push({ key: 'MDM_URL', value: 'http://other/mdm', secret: false });
+  assert.equal(buildCompose(stack, LOCAL).composed.services.iphone.environment.MDM_URL, 'http://other/mdm');
+});
+
+test('the program files travel once, however many simulators use them', () => {
+  const built = buildCompose(simulated(), LOCAL);
+  const names = built.extraFiles.map((f) => f.name);
+  assert.equal(new Set(names).size, names.length);
+  const main = Object.entries(built.composed.configs).filter(([name]) => name.includes('main'));
+  assert.equal(main.length, 1);
+  for (const [id, def] of Object.entries(built.composed.services)) for (const c of def.configs || []) assert.ok(built.composed.configs[c.source], `${id} uses ${c.source}`);
+  assert.equal(main[0][1].content, 'console.log(`$$HOME`)\n');
+});
+
+test('NanoMDM trusts the phones next to its own CA, or alone when asked to', () => {
+  const pasted = simulated();
+  const own = makeCa().cert;
+  byId(pasted, 'nanomdm').volumes = [{ type: 'bind', source: './nanomdm-ca.pem', target: '/app/certs/ca.pem', readOnly: true, generated: 'nanomdm-ca.pem', content: own }];
+  const text = byId(withSimulators(pasted).stack, 'nanomdm').volumes.find((v) => v.target === '/app/certs/ca.pem').content;
+  assert.ok(text.includes(own.trim()) && text.includes(ca.cert.trim()));
+
+  const folder = simulated();
+  const before = withSimulators(folder);
+  assert.ok(before.issues.some((i) => i.service === 'nanomdm' && /refuses the simulated iPhone/.test(i.message)));
+  assert.ok(byId(before.stack, 'nanomdm').volumes.some((v) => v.source === './nanomdm/certs'));
+  byId(folder, 'nanomdm').simulatorCa = true;
+  const after = byId(withSimulators(folder).stack, 'nanomdm').volumes;
+  assert.ok(!after.some((v) => v.source === './nanomdm/certs'));
+  assert.equal(after.find((v) => v.target === '/app/certs/ca.pem').content.trim(), ca.cert.trim());
+});
+
+test('nothing of a simulator is saved in the canvas', () => {
+  const stack = simulated();
+  const before = JSON.stringify(stack);
+  buildCompose(stack, LOCAL);
+  assert.equal(JSON.stringify(stack), before);
+  assert.ok(!before.includes('PRIVATE KEY'));
+});
+
+test('production files hold no trace of the simulators', () => {
+  const stack = simulated();
+  byId(stack, 'nanomdm').simulatorCa = true;
+  const options = { mode: 'production', envFiles: true };
+  const built = buildCompose(stack, options);
+  const release = buildRelease(stack, { tag: '1.0.0' });
+  const everything = [built.yaml, built.env, ...built.envFiles.map((f) => f.text), ...built.extraFiles.map((f) => f.text), buildHandoff(stack, options, built), ...release.files.map((f) => f.text)].join('\n');
+  for (const word of ['quay-sim', 'simulator', 'samsung', 'iphone', 'apple-server', 'google-server', 'api.push.apple.com', ca.cert.split('\n')[3]]) assert.ok(!everything.includes(word), word);
+  // The file is the one a canvas without simulators gives.
+  assert.equal(built.yaml, buildCompose(withoutSimulators(stack), options).yaml);
+  assert.equal(built.issues.filter((i) => /left out of the production/.test(i.message)).length, 4);
+  assert.ok(!built.issues.some((i) => i.level === 'error'));
+});
+
+test('a simulator shares the networks of the services linked to it', () => {
+  const stack = simulated();
+  byId(stack, 'nanomdm').extra = { networks: ['backend'] };
+  const { services } = buildCompose(stack, LOCAL).composed;
+  assert.deepEqual([...services['apple-server'].networks].sort(), ['backend', 'default']);
+  assert.equal(services['google-server'].networks, undefined);
+});
+
+test('a deployed file reads back as the canvas it came from', () => {
+  const stack = simulated();
+  const parsed = parseCompose(buildCompose(stack, LOCAL).yaml);
+  const read = (parsed.stack || parsed).services;
+  for (const id of ['apple-server', 'google-server', 'iphone', 'samsung']) {
+    const svc = read.find((s) => s.id === id);
+    assert.equal(svc.kind, id);
+    assert.ok(!svc.volumes.some((v) => v.target.startsWith('/quay-sim')), id);
+    assert.equal(svc.extra.configs, undefined);
+  }
+  const api = read.find((s) => s.id === 'api-2');
+  assert.equal(api.extra.links, undefined);
+  assert.ok(!api.env.some((e) => e.key === 'NODE_EXTRA_CA_CERTS'));
+});
+
+test('without the simulators’ files the local file is refused, not half made', () => {
+  provideSimulators(null);
+  assert.ok(buildCompose(simulated(), LOCAL).issues.some((i) => i.level === 'error' && /not loaded/.test(i.message)));
+  assert.ok(!buildCompose(starterStack(), LOCAL).issues.some((i) => i.level === 'error'));
+});
+
+// ---- what the simulators say ----------------------------------------------------------------
+
+test('certificates hold their subject, names and chain', () => {
+  const key = newKey();
+  const cert = new crypto.X509Certificate(makeCertificate({ subject: { uid: 'com.apple.mgmt.External.x', cn: 'push' }, key, issuer: ca, names: ['api.push.apple.com'], use: 'client' }));
+  const root = new crypto.X509Certificate(ca.cert);
+  assert.ok(root.ca && cert.verify(root.publicKey) && cert.checkIssued(root) && cert.checkPrivateKey(key));
+  assert.equal(cert.checkHost('api.push.apple.com'), 'api.push.apple.com');
+  assert.match(cert.subject, /UID=com\.apple\.mgmt\.External\.x/);
+});
+
+test('signed and encrypted messages open again', () => {
+  const key = newKey();
+  const cert = makeCertificate({ subject: { cn: 'phone' }, key, issuer: ca, use: 'client' });
+  const der = new crypto.X509Certificate(cert).raw;
+  const opened = openMessage(signMessage({ content: Buffer.from('hello'), cert, key: key.export({ type: 'pkcs8', format: 'pem' }) }));
+  assert.equal(opened.content.toString(), 'hello');
+  assert.ok(opened.certs[0].equals(der));
+  assert.equal(openMessage(signMessage({ content: Buffer.from('hello'), cert, key, detached: true })).content.length, 0);
+  for (const aes of [true, false]) assert.equal(decryptWith(key, encryptFor(der, Buffer.from('secret'), aes)).toString(), 'secret');
+});
+
+test('property lists keep their types', () => {
+  const value = { Text: 'a < b & "c"', Number: 42, Real: 1.5, Yes: true, No: false, Data: Buffer.from([0, 255, 7]), When: new Date('2026-01-02T03:04:05Z'), List: ['x', { y: 1 }], Empty: {} };
+  assert.deepEqual(parsePlist(toPlist(value)), value);
+  assert.throws(() => parsePlist('<html></html>'));
+});
+
+test('a generated file that Compose copied in is not reported as missing storage', async () => {
+  const { findDrift } = await import('../shared/drift.js');
+  const stack = simulated();
+  const built = buildCompose(stack, { mode: 'local', externalizeSecrets: false });
+  const svc = byId(built.stack, 'iphone');
+  const want = built.composed.services.iphone;
+  const actual = { image: want.image, env: want.environment, cmd: want.command.split(' '), restart: 'unless-stopped', ports: [], mounts: ['/data'], healthTest: want.healthcheck.test };
+  assert.deepEqual(findDrift(want, { ...actual, configMark: 'abc' }, svc), []);
+  assert.deepEqual(findDrift(want, { ...actual, configMark: '' }, svc).map((d) => d.field), ['storage']);
+  assert.deepEqual(findDrift(want, { ...actual, configMark: 'abc', mounts: [] }, svc).map((d) => d.field), ['storage']);
+});

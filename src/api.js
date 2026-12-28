@@ -56,6 +56,7 @@ export const api = {
   importDocker: () => request('/api/import/docker'),
   images: () => request('/api/images'),
   inspect: (containerId) => request(`/api/containers/${containerId}/inspect`),
+  simulators: () => request('/api/simulators'),
   engine: () => request('/api/engine'),
   volumes: () => request('/api/engine/volumes'),
   removeVolume: (name) => request(`/api/engine/volumes/${encodeURIComponent(name)}`, { method: 'DELETE' }),

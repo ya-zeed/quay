@@ -7,6 +7,7 @@ import YAML from 'yaml';
 import { blankService, detectKind, uniqueId } from './templates.js';
 import { healthCheckMismatch } from './runtime.js';
 import { withProductionEnv } from './prodenv.js';
+import { cleanImported, isSimulator, simulatorFromCommand, withSimulators, withoutSimulators } from './simulators.js';
 import { ONCE_DIR, ONCE_SETUP, ONCE_VOLUME, onceProblems, onceScript, onceServiceName, onceTasks } from './once.js';
 
 export const SECRET_KEY_RE = /(PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_KEY|CREDENTIAL|DSN)/i;
@@ -60,6 +61,7 @@ const inlineConfigName = (fileName) => `quay-${fileName.replace(/[^A-Za-z0-9_-]+
 
 /** The file name a generated configuration gets. A second service using the same kind of file gets its own. */
 function generatedFileName(stack, svc, v) {
+  if (v.shared) return v.generated; // the same text wherever it is used
   const first = stack.services.find((s) => (s.volumes || []).some((x) => x.generated === v.generated));
   return !first || first.id === svc.id ? v.generated : `${svc.id}-${v.generated}`;
 }
@@ -383,15 +385,18 @@ function serviceToCompose(svc, stack, o, resolve, secrets, routed) {
 
   const done = { ...out, ...extra };
   if (inlined.length) done.configs = [...(Array.isArray(extra.configs) ? extra.configs : []), ...inlined];
+  const label = (key, value) => {
+    if (Array.isArray(done.labels)) done.labels = [...done.labels, `${key}=${value}`];
+    else done.labels = { ...(done.labels || {}), [key]: value };
+  };
+  // Which simulators the container was made to talk to, so Quay notices when that changes.
+  if (svc.simulated) label('quay.simulator', svc.simulated);
   // A bind-mounted file can change without compose noticing. When Quay deploys, a label
   // carrying the file's fingerprint makes compose recreate the container, so edited routes
   // take effect on the next deploy.
   if (o.generatedDir || o.inlineGenerated) {
     const mark = configFingerprint(svc);
-    if (mark) {
-      if (Array.isArray(done.labels)) done.labels = [...done.labels, `quay.config=${mark}`];
-      else done.labels = { ...(done.labels || {}), 'quay.config': mark };
-    }
+    if (mark) label('quay.config', mark);
   }
   return done;
 }
@@ -501,8 +506,11 @@ export function buildCompose(canvas, options = {}) {
   const production = o.mode === 'production';
   // Production values replace the canvas values before anything is resolved, so a service
   // that refers to a changed password gets the changed one.
-  const stack = production && !o.canvasValues ? withProductionEnv(canvas) : canvas;
-  const issues = [];
+  // Simulators are for this machine: a local file gets what they need, a production file loses them.
+  const local = production ? null : withSimulators(canvas);
+  const base = production ? withoutSimulators(canvas) : local.stack;
+  const stack = production && !o.canvasValues ? withProductionEnv(base) : base;
+  const issues = local ? [...local.issues] : canvas.services.filter(isSimulator).map((s) => ({ level: 'info', service: s.id, message: 'A simulator, for this machine only. It is left out of the production files.' }));
   const secrets = planSecrets(stack, o.externalizeSecrets);
   const resolve = makeResolver(stack, secrets, issues);
   // Follows references to their literal values, secrets included. Used for env files.
@@ -517,7 +525,7 @@ export function buildCompose(canvas, options = {}) {
     services[svc.id] = serviceToCompose(svc, stack, o, resolve, secrets, routed);
     for (const v of svc.volumes) {
       const text = v.generated ? generatedText(svc, v) : null;
-      if (text !== null) extraFiles.push({ name: generatedFileName(stack, svc, v), text, service: svc.id });
+      if (text !== null && !extraFiles.some((f) => v.shared && f.name === v.generated)) extraFiles.push({ name: generatedFileName(stack, svc, v), text, service: svc.id });
     }
     for (const v of svc.volumes) {
       if (!v.raw && v.type === 'volume' && v.source && !(v.source in namedVolumes)) namedVolumes[v.source] = {};
@@ -633,7 +641,7 @@ export function buildCompose(canvas, options = {}) {
     const [service, key] = pair.split('\0');
     (secretOwners[name] = secretOwners[name] || []).push({ service, key });
   }
-  return { yaml, env, envExample, issues: unique, secrets: secretList, secretOwners, composed: top, extraFiles, envFiles: resolve.envFiles, once };
+  return { stack, yaml, env, envExample, issues: unique, secrets: secretList, secretOwners, composed: top, extraFiles, envFiles: resolve.envFiles, once };
 }
 
 /** Checks worth fixing before the file goes to a production team. */
@@ -920,7 +928,8 @@ export function composeServiceToModel(id, def = {}) {
   if (d.cpus != null && !svc.resources.cpus) svc.resources.cpus = String(take('cpus'));
 
   svc.extra = d;
-  return svc;
+  svc.kind = simulatorFromCommand(svc.command) || svc.kind;
+  return cleanImported(svc);
 }
 
 /** Parses docker-compose YAML into a stack model. Throws with a readable message on bad input. */

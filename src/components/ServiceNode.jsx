@@ -3,6 +3,7 @@ import { Handle, Position } from '@xyflow/react';
 import { Play, RotateCw, ScrollText, Square } from 'lucide-react';
 import { KINDS } from '../../shared/templates.js';
 import { STATUS_TEXT, STATUS_TONE, isUp, statusOf } from '../../shared/runtime.js';
+import { isSimulator } from '../../shared/simulators.js';
 import { useStore } from '../store.js';
 import { bytes, percent, since } from '../format.js';
 import KindIcon from './KindIcon.jsx';
@@ -26,6 +27,17 @@ function sourceLine(svc) {
   return src.image || 'no image set';
 }
 
+const SHORT = { enrolled: 'enrolled', push: 'push', settings: 'settings', answers: 'answers', delivered: 'phone' };
+
+/** The simulator's own questions, answered in one row of lights. */
+function SimLights({ checks }) {
+  return (
+    <div className="sim-lights">
+      {checks.map((c) => <span key={c.id} className={`tone-${c.state}`} title={`${c.title}: ${c.detail}`}><i className="lamp" />{SHORT[c.id] || c.title}</span>)}
+    </div>
+  );
+}
+
 function ServiceNode({ id }) {
   const svc = useStore((s) => s.stack?.services.find((x) => x.id === id));
   const container = useStore((s) => s.matched[id]);
@@ -38,6 +50,7 @@ function ServiceNode({ id }) {
   const select = useStore((s) => s.select);
   const probes = useStore((s) => s.checks.probes[id]);
   const drifted = useStore((s) => Boolean(s.checks.drift[id]?.length));
+  const sim = useStore((s) => s.checks.sims?.[id]);
   const menuOpen = useStore((s) => s.menu?.kind === 'node' && s.menu.id === id);
   // A removed or renamed service can render once more before the canvas drops its card.
   // Every hook above must run first, or React tears the whole page down.
@@ -66,7 +79,9 @@ function ServiceNode({ id }) {
         <span className="lamp-label"><i className="lamp" />{label}</span>
       </div>
       <div className="node-body">
-        <div className="node-source" title={sourceLine(svc)}>{sourceLine(svc)}</div>
+        {isSimulator(svc)
+          ? sim && up ? <SimLights checks={sim} /> : <div className="node-source node-source-plain">{KINDS[svc.kind].hint}</div>
+          : <div className="node-source" title={sourceLine(svc)}>{sourceLine(svc)}</div>}
         <div className="node-row">
           <div className="node-ports">
             {published.length ? published.slice(0, 3).map((p, i) => <span key={i} className="chip">:{p.host}</span>) : <span className="chip chip-quiet">internal</span>}

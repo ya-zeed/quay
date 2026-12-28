@@ -1,0 +1,272 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ArrowRight, Copy, Rocket, Unlink } from 'lucide-react';
+import { nanoCa } from '../../shared/manage.js';
+import { isUp, statusOf } from '../../shared/runtime.js';
+import { SIM_HOSTS, SIM_SETTINGS, simulatorClients, withSimulators } from '../../shared/simulators.js';
+import { api } from '../api.js';
+import { useStore } from '../store.js';
+import { clockTime, copyText, since } from '../format.js';
+
+const ABOUT = {
+  'apple-server': 'Stands in for Apple’s push service and device assignment (Apple Business Manager). It checks what your server sends and answers in Apple’s format.',
+  'google-server': 'Stands in for Google sign-in, the Android Management API and Firebase messages. It checks what your server sends and answers in Google’s format.',
+  iphone: 'Enrols in your MDM server, waits for a push, takes the settings it is given and answers, the way an iPhone does. It shows what arrived; it does not run iOS.',
+  samsung: 'Enrols through Google, takes the policy it is given and reports back, the way a Samsung does. It shows what arrived; it does not run Android.',
+};
+const BUTTONS = {
+  'apple-server': [['clear', 'Clear the conversation']],
+  'google-server': [['clear', 'Clear the conversation']],
+  iphone: [['checkin', 'Ask the server now'], ['enrol', 'Enrol again'], ['erase', 'Erase the phone']],
+  samsung: [['enrol', 'Enrol again']],
+};
+const TONE = { ok: 'ok', bad: 'bad', wait: 'wait' };
+const ANSWER = { ok: 'Yes', bad: 'No', wait: 'Not yet' };
+
+const depends = (svc, id) => svc.dependsOn.some((d) => d.service === id);
+
+/** Nested settings as rows: [["Wi-Fi", "SSID_STR"], "Office"]. */
+function rowsOf(value, path = []) {
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value);
+    if (entries.length) return entries.flatMap(([k, v]) => rowsOf(v, [...path, Array.isArray(value) ? String(Number(k) + 1) : k]));
+    return path.length ? [[path, 'empty']] : [];
+  }
+  return [[path, String(value)]];
+}
+
+function Received({ item }) {
+  const rows = rowsOf(item.settings);
+  return (
+    <details className="sim-item">
+      <summary>
+        <span><strong>{item.name}</strong><em>{item.type}</em></span>
+        <time title={new Date(item.at).toLocaleString()}>{since(item.at)} ago</time>
+      </summary>
+      {rows.length ? (
+        <dl>
+          {rows.map(([path, value], i) => (
+            <div key={i}><dt>{path.join(' › ')}</dt><dd className="mono">{value}</dd></div>
+          ))}
+        </dl>
+      ) : <p className="muted">It carries no settings of its own.</p>}
+    </details>
+  );
+}
+
+function Fact({ fact }) {
+  const notify = useStore((s) => s.notify);
+  return (
+    <div className="sim-fact">
+      <span>{fact.label}</span>
+      <code className="mono">{fact.secret ? '••••••••••••' : fact.value}</code>
+      <button type="button" className="icon-btn" title={`Copy the ${fact.label}`} onClick={async () => { if (await copyText(fact.value)) notify(`Copied: ${fact.label}.`); }}><Copy size={14} /></button>
+      {fact.hint ? <p className="field-hint">{fact.hint}</p> : null}
+    </div>
+  );
+}
+
+function Setting({ svc, field }) {
+  const updateService = useStore((s) => s.updateService);
+  const saved = svc.env.find((e) => e.key === field.key)?.value || '';
+  const [draft, setDraft] = useState(saved);
+  useEffect(() => setDraft(saved), [saved]);
+  const commit = () => {
+    const value = draft.trim();
+    if (value === saved) return;
+    updateService(svc.id, (s) => {
+      s.env = s.env.filter((e) => e.key !== field.key);
+      if (value) s.env.push({ key: field.key, value, secret: /TOKEN/.test(field.key) });
+    });
+  };
+  return (
+    <label className="field field-wide">
+      <span className="field-label">{field.label} <span className="mono muted">{field.key}</span></span>
+      <input className="input mono" value={draft} placeholder={field.placeholder} onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} spellCheck={false} autoComplete="off" />
+      <span className="field-hint">{field.hint}</span>
+    </label>
+  );
+}
+
+/** Which of your services talk to a simulated server instead of the real one. */
+function Clients({ svc, stack }) {
+  const connect = useStore((s) => s.connect);
+  const disconnect = useStore((s) => s.disconnect);
+  const clients = simulatorClients(stack, svc);
+  const who = svc.kind === 'apple-server' ? 'Apple' : 'Google';
+  return (
+    <section>
+      <h3>Services sent to this simulator</h3>
+      {clients.length ? (
+        <ul className="sim-clients">
+          {clients.map((c) => {
+            const on = depends(c, svc.id);
+            return (
+              <li key={c.id}>
+                <strong>{c.id}</strong>
+                <span className={on ? 'sim-on' : 'muted'}>{on ? 'talks to this simulator' : `talks to the real ${who}`}</span>
+                {on
+                  ? <button type="button" className="btn btn-small" onClick={() => disconnect(c.id, svc.id)}><Unlink size={13} />Back to {who}</button>
+                  : <button type="button" className="btn btn-small" onClick={() => connect(c.id, svc.id)}><ArrowRight size={13} />Send it here</button>}
+              </li>
+            );
+          })}
+        </ul>
+      ) : <p className="muted">There is no service on the canvas that talks to {who} yet. Add your server first.</p>}
+      <p className="field-hint">
+        Inside a service sent here, {SIM_HOSTS[svc.kind].join(', ')} lead to this simulator, so its code and settings stay as they are. Only on this machine: production files leave the
+        simulators out.
+      </p>
+    </section>
+  );
+}
+
+/** The iPhone signs in with a certificate NanoMDM has to accept. */
+function Trust({ nano }) {
+  const updateService = useStore((s) => s.updateService);
+  if (nanoCa(nano)) return null;
+  const on = Boolean(nano.simulatorCa);
+  return (
+    <div className={`finding finding-${on ? 'info' : 'warn'} sim-trust`}>
+      <p>
+        {on
+          ? `On this machine ${nano.id} accepts the simulated phones only. Its certificate folder is used again in production, or when you turn this off.`
+          : `${nano.id} reads its CA certificate from a folder Quay cannot see, so it would refuse this phone. Let it accept the simulated phones instead, on this machine only. To accept your real devices as well, paste your CA certificate under ${nano.id}’s Manage tab.`}
+      </p>
+      <button type="button" className="btn btn-small" onClick={() => updateService(nano.id, (s) => { if (on) delete s.simulatorCa; else s.simulatorCa = true; })}>{on ? 'Use the folder again' : 'Accept the simulated phones'}</button>
+    </div>
+  );
+}
+
+export default function SimulatorPanel({ svc, container }) {
+  const stack = useStore((s) => s.stack);
+  const matched = useStore((s) => s.matched);
+  const drift = useStore((s) => s.checks.drift);
+  const connected = useStore((s) => s.runtime.docker.connected);
+  const openDialog = useStore((s) => s.openDialog);
+  const notify = useStore((s) => s.notify);
+  const running = Boolean(connected && container && isUp(statusOf(container)));
+  const [state, setState] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState('');
+  const server = svc.kind in SIM_HOSTS;
+  const containerId = container?.id;
+
+  const read = useCallback(async () => {
+    try {
+      setState(await api.manageInfo(containerId, 'simulator'));
+      setError('');
+    } catch (err) {
+      setError(err.message);
+    }
+  }, [containerId]);
+
+  useEffect(() => {
+    if (!running) return undefined;
+    let stopped = false;
+    let timer = null;
+    const loop = async () => {
+      if (!document.hidden) await read();
+      if (!stopped) timer = setTimeout(loop, 2500);
+    };
+    loop();
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [running, read]);
+
+  const act = async (action) => {
+    setBusy(action);
+    try {
+      const { message } = await api.manage(containerId, 'simulator', { action });
+      notify(message, 'ok');
+      await read();
+    } catch (err) {
+      notify(err.message, 'bad');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  // The services on the other end of this simulator's lines.
+  const near = useMemo(() => (server
+    ? stack.services.filter((s) => s.id !== svc.id && (depends(s, svc.id) || drift[s.id]?.some((d) => d.field === 'simulator')))
+    : stack.services.filter((s) => depends(svc, s.id))), [stack, svc, drift, server]);
+  const nano = svc.kind === 'iphone' ? near.find((s) => s.kind === 'nanomdm') : null;
+  const stale = [svc, ...near].filter((s) => !matched[s.id] || drift[s.id]?.length).map((s) => s.id);
+  const issues = useMemo(() => withSimulators(stack).issues.filter((i) => (i.service === svc.id || near.some((s) => s.id === i.service)) && !/reads its CA certificate/.test(i.message)), [stack, svc.id, near]);
+  const missing = svc.kind === 'samsung' && !near.some((s) => s.kind === 'google-server') ? 'This phone needs the Google simulator. Add it from Add service, and Quay links the two.'
+    : svc.kind === 'iphone' && !nano && !svc.env.some((e) => e.key === 'ENROLL_URL' && e.value) ? 'This phone has no server to enrol in. Draw a line from it to NanoMDM, or give it the address of an enrolment profile below.'
+      : svc.kind === 'iphone' && !near.some((s) => s.kind === 'apple-server') ? 'No Apple simulator is linked, so no push can reach this phone. It asks the server every 15 seconds instead.' : '';
+
+  return (
+    <div className="pane simulator">
+      <p className="muted">{ABOUT[svc.kind]}</p>
+
+      {missing ? <p className="finding finding-info">{missing}</p> : null}
+      {nano ? <Trust nano={nano} /> : null}
+      {issues.map((i, n) => <p key={n} className={`finding finding-${i.level}`}><strong>{i.service}</strong>: {i.message}</p>)}
+      {connected && stale.length ? (
+        <div className="finding finding-warn sim-trust">
+          <p>{`What runs is not what the canvas says yet for ${stale.join(', ')}. Deploy to apply it.`}</p>
+          <button type="button" className="btn btn-primary btn-small" onClick={() => openDialog({ type: 'deploy', services: stale })}><Rocket size={13} />Deploy {stale.length === 1 ? stale[0] : `these ${stale.length}`}</button>
+        </div>
+      ) : null}
+      {!connected ? <p className="finding finding-info">Docker is not running, so the simulator is not either.</p> : null}
+      {connected && container && !running ? <p className="finding finding-info">The simulator is stopped. Start it to see what arrives.</p> : null}
+      {running && error ? <p className="finding finding-warn">{error}</p> : null}
+
+      {running && state ? (
+        <>
+          <ul className="sim-checks">
+            {state.checks.map((c) => (
+              <li key={c.id} className={`tone-${TONE[c.state]}`}>
+                <i className="lamp" />
+                <div>
+                  <span className="sim-question"><strong>{c.title}</strong><b>{ANSWER[c.state]}</b></span>
+                  <p>{c.detail}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <div className="btn-row">
+            {BUTTONS[svc.kind].map(([action, label]) => <button key={action} type="button" className="btn btn-small" disabled={Boolean(busy)} onClick={() => act(action)}>{busy === action ? 'Working…' : label}</button>)}
+          </div>
+          <section>
+            <h3>What arrived</h3>
+            {state.received.length ? state.received.map((r) => <Received key={r.id} item={r} />) : <p className="muted">Nothing yet. Settings show up here the moment they arrive.</p>}
+          </section>
+        </>
+      ) : null}
+
+      {server ? <Clients svc={svc} stack={stack} /> : null}
+
+      {SIM_SETTINGS[svc.kind].length ? (
+        <section>
+          <h3>Options</h3>
+          {SIM_SETTINGS[svc.kind].map((f) => <Setting key={f.key} svc={svc} field={f} />)}
+        </section>
+      ) : null}
+
+      {running && state ? (
+        <>
+          <section>
+            <h3>Details for your server</h3>
+            {Object.entries(state.facts).map(([k, f]) => <Fact key={k} fact={f} />)}
+          </section>
+          <section>
+            <h3>Conversation</h3>
+            {state.log.length ? (
+              <ol className="sim-log">
+                {state.log.map((l, i) => (
+                  <li key={i} className={l.ok === true ? 'tone-ok' : l.ok === false ? 'tone-bad' : 'tone-off'}>
+                    <i className="lamp" />
+                    <span>{l.what}{l.times ? ` (${l.times} times)` : ''}{l.detail ? <em>{l.detail}</em> : null}</span>
+                    <time>{clockTime(l.at)}</time>
+                  </li>
+                ))}
+              </ol>
+            ) : <p className="muted">Nothing has been said since it started.</p>}
+          </section>
+        </>
+      ) : null}
+    </div>
+  );
+}

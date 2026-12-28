@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { PassThrough } from 'node:stream';
 import { composeServiceToModel, looksSecret, shellJoin } from '../shared/compose.js';
+import { isSimulator } from '../shared/simulators.js';
 import { detectKind, uniqueId } from '../shared/templates.js';
 
 let client = null;
@@ -291,6 +292,7 @@ export function actualConfig(inspect) {
     mounts: (inspect.Mounts || []).map((m) => m.Destination),
     healthTest: cfg.Healthcheck?.Test || null,
     configMark: cfg.Labels?.['quay.config'] || '',
+    simulated: cfg.Labels?.['quay.simulator'] || '',
   };
 }
 
@@ -431,7 +433,7 @@ async function containerToService(docker, summary, taken) {
   }
 
   const service = composeServiceToModel(id, def);
-  service.kind = detectKind(cfg.Image, name);
+  if (!isSimulator(service)) service.kind = detectKind(cfg.Image, name);
   service.env.forEach((e) => {
     e.secret = looksSecret(e.key, e.value);
   });

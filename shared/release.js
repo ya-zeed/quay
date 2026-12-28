@@ -2,6 +2,7 @@
 // the compose file, one env file per service, generated configuration, every image saved
 // under one tag, and a script that loads the images and starts everything.
 import { buildCompose, FILL_IN } from './compose.js';
+import { withoutSimulators } from './simulators.js';
 
 export const TAG_OK = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
 export const TAG_HINT = 'A tag can use letters, digits, dots, dashes and underscores, and cannot start with a dot or a dash.';
@@ -162,7 +163,8 @@ function notes(stack, tag, built, images, includeSecrets, imagesBytes) {
  * The text files of a release. `images` is [{ service, ref, from, id, arch, bytes }], known
  * once the images are tagged; without it the files are still complete enough to preview.
  */
-export function buildRelease(stack, { tag, includeSecrets = true, images = [], imagesBytes = 0, options = {} }) {
+export function buildRelease(canvas, { tag, includeSecrets = true, images = [], imagesBytes = 0, options = {} }) {
+  const stack = withoutSimulators(canvas);
   const o = releaseOptions(stack, tag, options);
   const built = buildCompose(stack, o);
   const folder = `${stack.name || 'stack'}-${tag}`;

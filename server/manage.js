@@ -292,7 +292,31 @@ const stepCa = {
   },
 };
 
-const ENGINES = { postgres, mysql, mariadb: mysql, redis, 'step-ca': stepCa };
+// The simulated Apple and Google servers and phones. Each answers on a port inside its own
+// container, so nothing has to be published to read it.
+const SIM = 'http://127.0.0.1:8080/_sim';
+const SIM_ACTIONS = new Set(['checkin', 'enrol', 'erase', 'clear']);
+const simulator = {
+  async info(container) {
+    await containerEnv(container);
+    const out = await run(container, { cmd: ['wget', '-qO-', `${SIM}/state`], timeout: 8000 });
+    if (out.code !== 0) throw refuse('The simulator is not answering yet. If this stays, look at its logs.');
+    try {
+      return JSON.parse(out.stdout);
+    } catch {
+      throw refuse('This container is not a simulator Quay knows. Deploy it again.');
+    }
+  },
+  async act(container, { action }) {
+    if (!SIM_ACTIONS.has(action)) throw refuse('Unknown action.');
+    await containerEnv(container);
+    const out = await run(container, { cmd: ['wget', '-qO-', '--post-data=', `${SIM}/do/${action}`], timeout: 30000 });
+    if (out.code !== 0) throw refuse('The simulator did not do that. Its logs say why.');
+    return JSON.parse(out.stdout).message;
+  },
+};
+
+const ENGINES = { postgres, mysql, mariadb: mysql, redis, 'step-ca': stepCa, simulator };
 
 export async function manageInfo(containerId, kind) {
   const engine = ENGINES[kind];

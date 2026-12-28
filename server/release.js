@@ -5,6 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { TAG_OK, TAG_HINT, buildRelease, releaseImage } from '../shared/release.js';
+import { withoutSimulators } from '../shared/simulators.js';
 import { matchContainers } from '../shared/runtime.js';
 import { dockerInfo, getDocker, getRuntime } from './docker.js';
 
@@ -74,9 +75,11 @@ async function findImage(docker, stack, svc, container, say) {
 
 /** Streams the progress of building a release. The last line names the download. */
 export async function prepareRelease(res, body, dataDir) {
-  const { stack, tag, includeSecrets = true, options = {} } = body || {};
+  const { tag, includeSecrets = true, options = {} } = body || {};
   const fail = (status, error) => res.status(status).json({ error });
-  if (!stack || !Array.isArray(stack.services) || !stack.services.length) return fail(400, 'The canvas has no services to release.');
+  // Simulators stay on this machine.
+  const stack = Array.isArray(body?.stack?.services) ? withoutSimulators(body.stack) : null;
+  if (!stack || !stack.services.length) return fail(400, 'The canvas has no services to release.');
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(stack.name || '')) return fail(400, 'Give the stack a name made of lowercase letters, digits, dashes or underscores.');
   if (!TAG_OK.test(tag || '')) return fail(400, TAG_HINT);
   const docker = await getDocker();

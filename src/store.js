@@ -3,6 +3,7 @@ import { renameProductionEnv } from '../shared/prodenv.js';
 import { autoLayout } from '../shared/compose.js';
 import { STATUS_TONE, matchContainers, statusOf, isUp } from '../shared/runtime.js';
 import { avoidPortClashes, createService, duplicateService as copyOf, serviceFromImage, serviceFromTemplate, uniqueId } from '../shared/templates.js';
+import { hasSimulatorKit, isSimulator, linkNewSimulator, provideSimulators } from '../shared/simulators.js';
 import { tierLayout, tierOf, tierSlot } from '../shared/tiers.js';
 import { api, setUnauthorizedHandler } from './api.js';
 
@@ -174,7 +175,7 @@ export const useStore = create((set, get) => {
     matched: {},
     statuses: {},
     statusesReady: false,
-    checks: { probes: {}, drift: {} }, // probe results and canvas-vs-container differences, per service
+    checks: { probes: {}, drift: {}, sims: {} }, // probe results and canvas-vs-container differences, per service
     auth: { required: false, authenticated: true },
     cpuHistory: {},
     selectedId: null,
@@ -196,6 +197,8 @@ export const useStore = create((set, get) => {
     async load(id) {
       try {
         const { id: stackId, stack, isStarter } = await api.loadStack(id || wantedStackId());
+        // The simulators' files, so a local file written here matches the one the server deploys.
+        if (!hasSimulatorKit()) await api.simulators().then(provideSimulators, () => {});
         history.past = [];
         history.future = [];
         rememberStackId(stackId);
@@ -208,7 +211,7 @@ export const useStore = create((set, get) => {
           matched: matchContainers(stack, s.runtime.containers),
           statuses: {},
           statusesReady: false,
-          checks: { probes: {}, drift: {} },
+          checks: { probes: {}, drift: {}, sims: {} },
           cpuHistory: {},
           pending: {},
           selectedId: null,
@@ -355,7 +358,7 @@ export const useStore = create((set, get) => {
         const stackId = get().stackId;
         const checks = await api.checks(stackId);
         if (get().stackId !== stackId) return;
-        set({ checks: { probes: checks.probes || {}, drift: checks.drift || {} } });
+        set({ checks: { probes: checks.probes || {}, drift: checks.drift || {}, sims: checks.sims || {} } });
         evaluate();
       } catch {
         /* keep the last results; the next round tries again */
@@ -434,7 +437,7 @@ export const useStore = create((set, get) => {
     undo: () => travel(history.past, history.future),
     redo: () => travel(history.future, history.past),
 
-    select: (id, tab) => set((s) => ({ selectedId: id, tab: tab || (id === s.selectedId ? s.tab : 'overview') })),
+    select: (id, tab) => set((s) => ({ selectedId: id, tab: tab || (id === s.selectedId ? s.tab : isSimulator(s.stack?.services.find((x) => x.id === id)) ? 'simulator' : 'overview') })),
     setTab: (tab) => set({ tab }),
     openDialog: (dialog) => set({ dialog }),
     closeDialog: () => set({ dialog: null }),
@@ -474,7 +477,10 @@ export const useStore = create((set, get) => {
       const svc = avoidPortClashes(createService(kind, services.map((s) => s.id)), services);
       // In the tier view a new card joins its own tier instead of landing where the pointer was.
       svc.position = layout === 'tiers' ? tierSlot(services, tierOf(svc)) : position;
-      mutate((stack) => { stack.services.push(svc); }, { selectedId: svc.id, tab: 'settings' });
+      mutate((stack) => {
+        stack.services.push(svc);
+        linkNewSimulator(stack, svc.id);
+      }, { selectedId: svc.id, tab: isSimulator(svc) ? 'simulator' : 'settings' });
       return svc.id;
     },
 
@@ -569,6 +575,9 @@ export const useStore = create((set, get) => {
         st.services.find((s) => s.id === consumer).dependsOn.push({ service: dependency, condition: 'auto' });
       });
       const kind = byId.get(consumer)?.kind;
+      const sim = byId.get(dependency);
+      const real = { 'apple-server': 'Apple', 'google-server': 'Google' }[sim?.kind];
+      if (real && !isSimulator(byId.get(consumer))) notify(`On this machine ${consumer} will talk to the simulator instead of the real ${real}. Deploy to apply it.`);
       if (kind === 'nginx' || kind === 'proxy') notify(`Linked ${consumer} to ${dependency}. Open ${consumer}'s Settings to add a route for it: its ports are listed there.`);
     },
 

@@ -20,6 +20,7 @@ COPY --from=build /app/dist ./dist
 COPY package.json ./
 COPY server ./server
 COPY shared ./shared
+COPY simulators ./simulators
 VOLUME /data
 EXPOSE 4477
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

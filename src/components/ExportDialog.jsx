@@ -5,6 +5,7 @@ import { buildCompose } from '../../shared/compose.js';
 import { buildHandoff } from '../../shared/handoff.js';
 import { clearProductionEnv, editRootEnv, editServiceEnv } from '../../shared/envedit.js';
 import { productionEnv } from '../../shared/prodenv.js';
+import { withoutSimulators } from '../../shared/simulators.js';
 import { TAG_HINT, TAG_OK, buildRelease, defaultTag, releaseImage } from '../../shared/release.js';
 import { api } from '../api.js';
 import { useStore } from '../store.js';
@@ -49,7 +50,7 @@ function ReleasePanel({ stack, options, onBack }) {
   const shared = { logRotation: options.logRotation, proxyOnly: options.proxyOnly };
   const draft = useMemo(() => buildRelease(stack, { tag: tagOk ? tag : 'tag', includeSecrets, options: shared }), [stack, tag, tagOk, includeSecrets, options.logRotation, options.proxyOnly]);
   const errors = draft.built.issues.filter((i) => i.level === 'error');
-  const rows = stack.services.map((svc) => {
+  const rows = withoutSimulators(stack).services.map((svc) => {
     const built = svc.source?.type === 'build';
     const c = matched[svc.id];
     return {

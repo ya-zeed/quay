@@ -137,6 +137,9 @@ Windows). Set `DOCKER_HOST` to point it somewhere else.
   - NestJS and Node.js: point the app's OpenTelemetry exporter at a collector on the
     canvas, or add the keys for NestJS Observe (a hosted service: telemetry leaves
     your servers).
+- **Simulators** (Add service → Simulators): an Apple server, a Google server, an
+  iPhone and a Samsung, to see whether your settings arrive and whether your server
+  gets data back. See [Simulators](#simulators).
 - **SigNoz**: Add service → SigNoz walks through generating SigNoz's compose file with
   its own tool (Foundry) and importing it. Import takes the folder the file is in, so
   the configuration files it mounts are found, and adds its services next to yours.
@@ -244,6 +247,45 @@ Windows). Set `DOCKER_HOST` to point it somewhere else.
 Write `${{postgres.POSTGRES_PASSWORD}}` in a variable to reuse another service's
 value; it is resolved when the file is generated.
 
+## Simulators
+
+They show whether the settings arrived and whether each side answers with data. They
+do not run iOS or Android. The card has a light per question; the Simulator tab says
+yes, no or not yet for each, and lists what arrived and the conversation.
+
+| Simulator | What it does |
+| --- | --- |
+| Apple server | The push service (APNs, HTTP/2 with your push certificate or p8 token) and device assignment (the DEP API of Apple Business Manager). |
+| Google server | Service-account sign-in, the Android Management API (policies, enrolment tokens, devices, commands) and Firebase messages (FCM v1). |
+| iPhone | Enrols in NanoMDM or from an enrolment profile (SCEP included), waits for a push, takes profiles, apps, commands and declarations, and answers. |
+| Samsung | Enrols with an Android Management enrolment token, applies the policy, carries out commands, receives Firebase messages, and reports back. |
+
+1. Add the simulators. The phones are linked to their servers, and the iPhone to NanoMDM.
+2. In the Apple or Google simulator's tab, press **Send it here** next to NanoMDM or
+   your backend. Inside that container the real names (`api.push.apple.com`,
+   `androidmanagement.googleapis.com` and so on) then lead to the simulator, so your
+   code and settings stay as they are. Until you do this, nothing of yours is moved.
+3. Deploy, then send a profile, a policy or a message from your server as usual.
+
+Good to know:
+
+- **Never in production.** Exports for production and USB releases leave out the
+  simulators, their lines and their certificate.
+- While a service is sent to a simulator, it does not reach real phones. **Back to
+  Apple** or **Back to Google** and a deploy undo that.
+- NanoMDM must accept the simulated iPhone. When you pasted your CA certificate under
+  Manage, Quay adds the simulator's to it. When the certificate is in a mounted folder,
+  the iPhone's tab offers to accept only the simulated phones on this machine.
+- The simulators' certificate authority is made once per install. Go and Node.js
+  services trust it by themselves; PHP, Python and Java may need it added:
+  `/etc/ssl/certs/quay-simulator-ca.pem` in the container.
+- A backend outside Docker can call the simulators directly: Apple's DEP API at
+  `http://localhost:8180`, Google at `http://localhost:8181`.
+- Not covered: Pub/Sub over gRPC (the Google simulator can push notifications to an
+  address instead), Managed Google Play, ACME device attestation, and whether Apple or
+  Google would accept your real certificate or account. The simulator cannot check a
+  signature made with a real account's key.
+
 ## Develop
 
 `npm run dev` runs the server and Vite together (open http://localhost:5173).
@@ -256,5 +298,8 @@ the engine pages against a real Docker, touching only things it labels `quay.tes
 - `shared/` compose converter, drift comparison, deploy notes, templates and status
   rules, used by server and browser.
 - `src/` the React interface (React Flow canvas).
+- `simulators/` the programs of the simulated servers and phones, plain Node with no packages.
+  They run in their own containers.
+- `data/simulator-ca.json` the certificate authority the simulators share, private key included.
 - `data/templates.json` the user's own service templates.
 - `data/stacks/<id>.json` the saved canvases, one file per stack. Secret values are stored here in plain text. A `data/stack.json` from an older Quay is copied in as the first stack and left where it is.

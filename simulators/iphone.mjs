@@ -1,0 +1,497 @@
+// A simulated iPhone that enrols in an MDM server and talks to it the way iOS does: it
+// signs in with a certificate, waits for a push, fetches commands, answers them, and keeps
+// the settings it was given. It shows what arrived; it does not run iOS.
+import crypto from 'node:crypto';
+import { encryptFor, decryptWith, keyPem, makeCertificate, makeRequest, newKey, octet, openMessage, pem, printable, signMessage } from './der.mjs';
+import { parsePlist, toPlist } from './plist.mjs';
+import { ca, call, createSim, forDisplay, listen, now, sleep, subscribe } from './common.mjs';
+
+const env = (key) => (process.env[key] || '').trim();
+const APNS = env('APNS_URL').replace(/\/+$/, '');
+const ENROLL_URL = env('ENROLL_URL');
+const MDM_URL = env('MDM_URL');
+const CHECKIN_URL = env('MDM_CHECKIN_URL');
+const CERT_HEADER = env('MDM_CERT_HEADER');
+const POLL = 15000;
+const AGENT = 'MDM/1.0';
+
+const sim = createSim('iphone', [
+  { id: 'enrolled', title: 'Enrolled in the MDM server', detail: 'Not enrolled yet.' },
+  { id: 'push', title: 'Push arrived from Apple', detail: 'No push has arrived yet.' },
+  { id: 'settings', title: 'Settings received', detail: 'No profile or declaration has arrived yet.' },
+  { id: 'answers', title: 'The server answers', detail: 'Nothing has been exchanged yet.' },
+]);
+const m = sim.memory;
+m.device ||= {
+  udid: `00008140-${crypto.randomBytes(8).toString('hex').toUpperCase()}`,
+  serial: `QS${crypto.randomBytes(5).toString('hex').toUpperCase()}`,
+  imei: `35${String(crypto.randomInt(1e12, 1e13 - 1))}`,
+};
+m.profiles ||= {}; // installed profiles by identifier
+m.apps ||= {}; // managed apps by bundle ID
+sim.save();
+const device = { ...m.device, model: 'iPhone17,1', name: 'iPhone 16 Pro', os: '26.1', build: '23B85' };
+
+if (sim.received.length) sim.check('settings', 'ok', `${sim.received.length} kept from before the restart. The latest is “${sim.received[0].name}”.`);
+
+const facts = () => {
+  sim.facts = {
+    serial: { label: 'Serial number', value: device.serial },
+    udid: { label: 'Device ID (UDID)', value: device.udid },
+    ...(m.enrolment ? { server: { label: 'MDM server', value: m.enrolment.serverUrl }, topic: { label: 'Push topic', value: m.enrolment.topic } } : {}),
+  };
+};
+facts();
+
+// ---- the identity certificate -------------------------------------------------------------
+
+const PKI = '2.16.840.1.113733.1.9.';
+const scepUrl = (base, operation, message) => {
+  const url = new URL(base);
+  url.searchParams.set('operation', operation);
+  if (message !== undefined) url.searchParams.set('message', message);
+  return url.href;
+};
+
+/** Asks a SCEP server for a certificate, as the enrolment profile told the phone to. */
+async function scep(payload, trust) {
+  const c = payload.PayloadContent || {};
+  if (!c.URL) throw new Error('the SCEP part of the profile has no URL');
+  const caps = (await call(scepUrl(c.URL, 'GetCACaps'), { trust })).body.toString();
+  const got = await call(scepUrl(c.URL, 'GetCACert', c.Name || ''), { trust });
+  if (got.status !== 200 || !got.body.length) throw new Error(`the SCEP server answered ${got.status} when asked for its certificate`);
+  let certs;
+  try { certs = [new crypto.X509Certificate(got.body).raw]; } catch { certs = openMessage(got.body).certs; }
+  // With several certificates, the one for encryption is the registration authority's: not a CA.
+  const target = certs.find((d) => !new crypto.X509Certificate(d).ca) || certs[0];
+  const key = newKey();
+  const flat = (c.Subject || []).flat();
+  const cn = flat.find(([k]) => k === 'CN')?.[1];
+  const o = flat.find(([k]) => k === 'O')?.[1];
+  const subject = { cn: String(cn || device.serial).replace(/%SerialNumber%/g, device.serial).replace(/%HardwareUUID%|%UDID%/g, device.udid), ...(o ? { o } : {}) };
+  const request = makeRequest({ subject, key, challenge: c.Challenge });
+  const own = makeCertificate({ subject, key, days: 1 });
+  const transaction = crypto.createHash('sha256').update(request).digest('hex');
+  const message = signMessage({
+    content: encryptFor(target, request, /AES|SCEPStandard/i.test(caps)), cert: own, key,
+    attributes: [[`${PKI}2`, printable('19')], [`${PKI}5`, octet(crypto.randomBytes(16))], [`${PKI}7`, printable(transaction)]],
+  });
+  const answer = /POSTPKIOperation|SCEPStandard/i.test(caps)
+    ? await call(scepUrl(c.URL, 'PKIOperation'), { method: 'POST', headers: { 'content-type': 'application/x-pki-message' }, body: message, trust })
+    : await call(scepUrl(c.URL, 'PKIOperation', message.toString('base64')), { trust });
+  if (answer.status !== 200) throw new Error(`the SCEP server answered ${answer.status} ${answer.body.toString('utf8').slice(0, 150)}`.trim());
+  const reply = openMessage(answer.body);
+  const status = reply.attribute(`${PKI}3`)?.toString();
+  if (status === '3') throw new Error('the SCEP server is holding the request for approval by hand');
+  if (status !== '0') throw new Error('the SCEP server refused the request. Check the challenge password in the profile, and whether the server already gave a certificate to this name');
+  const issued = openMessage(decryptWith(key, reply.content)).certs.find((d) => new crypto.X509Certificate(d).checkPrivateKey(key));
+  if (!issued) throw new Error('the SCEP server’s answer holds no certificate for this phone');
+  return { cert: pem('CERTIFICATE', issued), key: keyPem(key) };
+}
+
+/** A certificate from the simulators' own authority, for a server that was linked in Quay. */
+function ownIdentity() {
+  const key = newKey();
+  return { cert: makeCertificate({ subject: { cn: device.serial, o: 'Quay simulator' }, key, issuer: ca(), days: 365, use: 'client' }), key: keyPem(key), own: true };
+}
+
+// ---- talking to the MDM server ------------------------------------------------------------
+
+const snippet = (body) => body.toString('utf8').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+
+async function put(url, type, message) {
+  const e = m.enrolment;
+  const body = toPlist(message);
+  const headers = { 'content-type': type, 'user-agent': AGENT };
+  if (e.signMessage) headers['mdm-signature'] = signMessage({ content: Buffer.from(body), cert: e.identity.cert, key: e.identity.key, detached: true }).toString('base64');
+  if (CERT_HEADER) headers[CERT_HEADER.toLowerCase()] = encodeURIComponent(e.identity.cert);
+  const answer = await call(url, { method: 'PUT', headers, body, identity: e.identity, trust: e.trust });
+  if (answer.untrusted) sim.say('A real iPhone would refuse this server’s certificate', { ok: false, detail: answer.untrusted });
+  return answer;
+}
+const checkIn = (message) => put(m.enrolment.checkInUrl, 'application/x-apple-aspen-mdm-checkin', { ...message, UDID: device.udid });
+
+let exchanged = 0;
+function answered(what, answer) {
+  if (answer.status === 200) {
+    exchanged += 1;
+    sim.check('answers', 'ok', `${exchanged} message${exchanged === 1 ? '' : 's'} answered since the simulator started. The last was ${what}.`);
+    return true;
+  }
+  const e = m.enrolment;
+  const why = snippet(answer.body);
+  const hint = answer.status === 400 || answer.status === 401 || answer.status === 403
+    ? e?.identity?.own ? ' The server must trust the simulator’s certificate: link the phone to NanoMDM in Quay and deploy NanoMDM again.' : !e?.signMessage && !CERT_HEADER && /^http:/.test(e?.serverUrl || '') ? ' The profile does not turn on SignMessage, so the phone’s certificate never reaches the server.' : ' The server did not accept the phone’s certificate.'
+    : '';
+  sim.check('answers', 'bad', `The server answered ${answer.status} to ${what}.${why ? ` It said: ${why}.` : ''}${hint}`);
+  sim.say(`${what} was refused with ${answer.status}`, { ok: false, detail: why });
+  return false;
+}
+
+// ---- enrolling ----------------------------------------------------------------------------
+
+/** Unwraps a signed profile and reads it. */
+function readProfile(body) {
+  let data = body;
+  if (body[0] === 0x30) data = openMessage(body).content;
+  const profile = parsePlist(data);
+  if (!Array.isArray(profile.PayloadContent)) throw new Error('The file is a property list, but not a configuration profile: it has no PayloadContent.');
+  return profile;
+}
+
+/** Where the enrolment profile comes from: an address, Apple's device assignment, or the linked server. */
+async function findProfile() {
+  const fetchFrom = async (url, options, what) => {
+    const answer = await call(url, options);
+    if (answer.status !== 200) throw new Error(`${url} answered ${answer.status} instead of an enrolment profile. ${snippet(answer.body)}`.trim());
+    if (answer.untrusted) sim.say('A real iPhone would refuse this server’s certificate', { ok: false, detail: answer.untrusted });
+    return { profile: readProfile(answer.body), what };
+  };
+  if (ENROLL_URL) return fetchFrom(ENROLL_URL, {}, 'the enrolment address');
+  if (APNS) {
+    const { profile } = JSON.parse((await call(`${APNS}/_sim/activate`, { method: 'POST', body: JSON.stringify({ serial: device.serial, model: device.name }) })).body);
+    if (profile?.url) {
+      const about = toPlist({ UDID: device.udid, SERIAL: device.serial, PRODUCT: device.model, VERSION: device.build, OS_VERSION: device.os, LANGUAGE: 'en', IMEI: device.imei });
+      const id = ownIdentity();
+      return fetchFrom(profile.url, { method: 'POST', headers: { 'content-type': 'application/pkcs7-signature' }, body: signMessage({ content: Buffer.from(about), cert: id.cert, key: id.key }), trust: (profile.anchor_certs || []).map((c) => pem('CERTIFICATE', Buffer.from(c, 'base64'))) }, 'Apple’s device assignment');
+    }
+  }
+  if (MDM_URL) {
+    let topic = 'com.apple.mgmt.External.quay-simulator';
+    if (APNS) topic = JSON.parse((await call(`${APNS}/_sim/topic`)).body).topic;
+    return { what: 'the link to the server', profile: { PayloadDisplayName: 'Quay simulator', PayloadContent: [{ PayloadType: 'com.apple.mdm', ServerURL: MDM_URL, Topic: topic, SignMessage: true, AccessRights: 8191 }] } };
+  }
+  return null;
+}
+
+// A certificate from SCEP that was not used yet, because enrolling failed after it. The next
+// try uses it: many SCEP servers refuse to give the same name a second one.
+let unused = null;
+
+async function enrol() {
+  const found = await findProfile();
+  if (!found) {
+    sim.check('enrolled', 'wait', 'The phone has no server to enrol in. Link it to NanoMDM, or give it the address of an enrolment profile.');
+    return false;
+  }
+  const payloads = found.profile.PayloadContent;
+  const mdm = payloads.find((p) => p.PayloadType === 'com.apple.mdm');
+  if (!mdm) throw new Error('The enrolment profile has no MDM part (com.apple.mdm).');
+  for (const key of ['ServerURL', 'Topic']) if (!mdm[key]) throw new Error(`The MDM part of the enrolment profile has no ${key}.`);
+  if (!/^com\.apple\.mgmt\./.test(mdm.Topic)) throw new Error(`The topic “${mdm.Topic}” does not start with com.apple.mgmt., so a real iPhone refuses the profile.`);
+  if (!/^https:/.test(mdm.ServerURL) && !MDM_URL) sim.say('A real iPhone needs an https:// server address', { ok: false, detail: mdm.ServerURL });
+
+  const trust = payloads.filter((p) => /^com\.apple\.security\.(root|pkcs1|pem)$/.test(p.PayloadType) && Buffer.isBuffer(p.PayloadContent)).map((p) => (p.PayloadContent[0] === 0x30 ? pem('CERTIFICATE', p.PayloadContent) : p.PayloadContent.toString()));
+  const wanted = payloads.find((p) => p.PayloadUUID && p.PayloadUUID === mdm.IdentityCertificateUUID);
+  let identity;
+  if (wanted?.PayloadType === 'com.apple.security.scep') {
+    try {
+      identity = unused || (await scep(wanted, trust));
+      unused = identity;
+    } catch (err) {
+      throw new Error(`The phone could not get its certificate: ${err.message.replace(/\.$/, '')}.`);
+    }
+    sim.say('Got a certificate from the SCEP server', { ok: true, detail: new crypto.X509Certificate(identity.cert).issuer.replace(/\n/g, ', ') });
+  } else {
+    identity = ownIdentity();
+    if (wanted) sim.say('Used the simulator’s own certificate', { detail: `the profile asks for ${wanted.PayloadType}, which only works on a real iPhone` });
+  }
+
+  m.enrolment = {
+    // An address set in Quay wins: the public name in a profile often leads nowhere inside Docker.
+    serverUrl: MDM_URL || mdm.ServerURL, checkInUrl: CHECKIN_URL || (MDM_URL && mdm.CheckInURL ? new URL(new URL(mdm.CheckInURL).pathname, MDM_URL).href : MDM_URL || mdm.CheckInURL || mdm.ServerURL),
+    topic: mdm.Topic, signMessage: Boolean(mdm.SignMessage), identity, trust,
+    dep: found.what.startsWith('Apple'), token: crypto.randomBytes(32).toString('hex'), magic: crypto.randomUUID().toUpperCase(), done: false,
+  };
+  const e = m.enrolment;
+  const first = await checkIn({ MessageType: 'Authenticate', Topic: e.topic, SerialNumber: device.serial, Model: device.model, ModelName: 'iPhone', ProductName: device.model, DeviceName: device.name, OSVersion: device.os, BuildVersion: device.build, IMEI: device.imei });
+  if (!answered('Authenticate', first)) throw new Error(`The server refused the phone with ${first.status}. ${snippet(first.body)}`.trim());
+  const second = await checkIn({ MessageType: 'TokenUpdate', Topic: e.topic, Token: Buffer.from(e.token, 'hex'), PushMagic: e.magic, UnlockToken: crypto.randomBytes(16), AwaitingConfiguration: false });
+  if (!answered('TokenUpdate', second)) throw new Error(`The server refused the phone’s push token with ${second.status}. ${snippet(second.body)}`.trim());
+  e.done = true;
+  unused = null;
+  e.at = now();
+  sim.save();
+  facts();
+  sim.check('enrolled', 'ok', `Enrolled at ${e.serverUrl} through ${found.what}.`);
+  sim.say('Enrolled', { ok: true, detail: e.serverUrl });
+  return true;
+}
+
+// ---- commands -----------------------------------------------------------------------------
+
+const PAYLOAD_NAMES = {
+  'com.apple.wifi.managed': 'Wi-Fi', 'com.apple.applicationaccess': 'Restrictions', 'com.apple.mobiledevice.passwordpolicy': 'Passcode rules', 'com.apple.vpn.managed': 'VPN', 'com.apple.webClip.managed': 'Web clip',
+  'com.apple.security.root': 'Root certificate', 'com.apple.security.pkcs1': 'Certificate', 'com.apple.security.pem': 'Certificate', 'com.apple.security.pkcs12': 'Identity certificate', 'com.apple.security.scep': 'SCEP certificate', 'com.apple.security.acme': 'ACME certificate',
+  'com.apple.mail.managed': 'Mail', 'com.apple.eas.account': 'Exchange', 'com.apple.app.lock': 'Single app mode', 'com.apple.homescreenlayout': 'Home screen layout', 'com.apple.notificationsettings': 'Notifications', 'com.apple.webcontent-filter': 'Web content filter', 'com.apple.dnsSettings.managed': 'DNS', 'com.apple.airplay': 'AirPlay', 'com.apple.airprint': 'AirPrint', 'com.apple.font': 'Font', 'com.apple.cellular': 'Mobile network', 'com.apple.domains': 'Domains', 'com.apple.extensiblesso': 'Single sign-on', 'com.apple.shareddeviceconfiguration': 'Lock screen message', 'com.apple.mdm': 'MDM enrolment',
+};
+const FRAME = new Set(['PayloadType', 'PayloadVersion', 'PayloadIdentifier', 'PayloadUUID', 'PayloadDisplayName', 'PayloadDescription', 'PayloadOrganization', 'PayloadEnabled']);
+const latest = () => {
+  const n = sim.received.length;
+  if (n) sim.check('settings', 'ok', `${n} on the phone. The latest is “${sim.received[0].name}”.`);
+  else sim.check('settings', 'wait', 'The phone has no settings now.');
+};
+
+const failed = (code, domain, text) => ({ Status: 'Error', ErrorChain: [{ ErrorCode: code, ErrorDomain: domain, LocalizedDescription: text, USEnglishDescription: text }] });
+
+const INFO = () => ({
+  UDID: device.udid, SerialNumber: device.serial, DeviceName: m.name || device.name, Model: device.model, ModelName: 'iPhone', ModelNumber: 'MYMG3', ProductName: device.model, OSVersion: device.os, BuildVersion: device.build,
+  IMEI: device.imei, DeviceCapacity: 256, AvailableDeviceCapacity: 201.5, BatteryLevel: 0.82, CellularTechnology: 1, IsSupervised: true, IsMultiUser: false, IsRoaming: false, IsActivationLockEnabled: false, IsCloudBackupEnabled: false, IsDeviceLocatorServiceEnabled: false, IsMDMLostModeEnabled: Boolean(m.lost), IsNetworkTethered: false,
+  DataRoamingEnabled: false, VoiceRoamingEnabled: false, PersonalHotspotEnabled: false, AwaitingConfiguration: false, iTunesStoreAccountIsActive: false, WiFiMAC: '02:00:00:00:00:01', BluetoothMAC: '02:00:00:00:00:02', ModemFirmwareVersion: '1.0', TimeZone: 'Asia/Riyadh',
+});
+
+const COMMANDS = {
+  DeviceInformation(c) {
+    const all = INFO();
+    const asked = Array.isArray(c.Queries) && c.Queries.length ? c.Queries : Object.keys(all);
+    return { QueryResponses: Object.fromEntries(asked.filter((q) => q in all).map((q) => [q, all[q]])) };
+  },
+  SecurityInfo: () => ({ SecurityInfo: { HardwareEncryptionCaps: 3, PasscodePresent: !m.passcodeCleared, PasscodeCompliant: true, PasscodeCompliantWithProfiles: true, PasscodeLockGracePeriod: 0, PasscodeLockGracePeriodEnforced: 0, ManagementStatus: { EnrolledViaDEP: Boolean(m.enrolment.dep), IsUserEnrollment: false, UserApprovedEnrollment: true } } }),
+  ProfileList: () => ({ ProfileList: Object.values(m.profiles) }),
+  InstalledApplicationList: (c) => ({ InstalledApplicationList: Object.values(m.apps).filter((a) => !c.Identifiers?.length || c.Identifiers.includes(a.Identifier)).map((a) => ({ Identifier: a.Identifier, Name: a.Name, Version: '1.0', ShortVersion: '1.0', BundleSize: 1e7, DynamicSize: 0, IsValidated: true, Installing: false })) }),
+  ManagedApplicationList: () => ({ ManagedApplicationList: Object.fromEntries(Object.values(m.apps).map((a) => [a.Identifier, { Status: 'Managed', ManagementFlags: 0, HasConfiguration: false, HasFeedback: false, IsValidated: true }])) }),
+  CertificateList: () => ({ CertificateList: [{ CommonName: device.serial, Data: new crypto.X509Certificate(m.enrolment.identity.cert).raw, IsIdentity: true }] }),
+  InstallProfile(c) {
+    let profile;
+    try {
+      if (!Buffer.isBuffer(c.Payload)) throw new Error('The command has no Payload with the profile in it.');
+      profile = readProfile(c.Payload);
+      if (!profile.PayloadIdentifier || !profile.PayloadUUID) throw new Error('The profile has no PayloadIdentifier or no PayloadUUID.');
+    } catch (err) {
+      sim.check('settings', 'bad', `A profile arrived but a phone cannot install it. ${err.message}`);
+      return failed(1000, 'MCProfileErrorDomain', `The profile is not valid. ${err.message}`);
+    }
+    const parts = profile.PayloadContent;
+    m.profiles[profile.PayloadIdentifier] = {
+      PayloadIdentifier: profile.PayloadIdentifier, PayloadUUID: profile.PayloadUUID, PayloadDisplayName: profile.PayloadDisplayName, PayloadVersion: profile.PayloadVersion || 1, IsManaged: true, IsEncrypted: false, HasRemovalPasscode: false, PayloadRemovalDisallowed: Boolean(profile.PayloadRemovalDisallowed),
+      PayloadContent: parts.map((p) => ({ PayloadType: p.PayloadType, PayloadIdentifier: p.PayloadIdentifier, PayloadUUID: p.PayloadUUID, PayloadDisplayName: p.PayloadDisplayName, PayloadVersion: p.PayloadVersion || 1 })),
+    };
+    const settings = {};
+    for (const p of parts) {
+      let label = PAYLOAD_NAMES[p.PayloadType] || p.PayloadType || 'Unknown part';
+      for (let n = 2, base = label; label in settings; n += 1) label = `${base} ${n}`;
+      settings[label] = forDisplay(Object.fromEntries(Object.entries(p).filter(([k]) => !FRAME.has(k))));
+    }
+    sim.receive({ id: `profile:${profile.PayloadIdentifier}`, name: profile.PayloadDisplayName || profile.PayloadIdentifier, type: `Profile: ${Object.keys(settings).join(', ') || 'empty'}`, settings });
+    latest();
+    return {};
+  },
+  RemoveProfile(c) {
+    if (!m.profiles[c.Identifier]) return failed(12075, 'MCMDMErrorDomain', `The profile “${c.Identifier}” is not installed.`);
+    delete m.profiles[c.Identifier];
+    sim.forget(`profile:${c.Identifier}`);
+    latest();
+    return {};
+  },
+  InstallApplication(c) {
+    const id = c.Identifier || (c.iTunesStoreID ? `app-store-${c.iTunesStoreID}` : c.ManifestURL ? new URL(c.ManifestURL).pathname.split('/').pop() : '');
+    if (!id) return failed(12024, 'MCMDMErrorDomain', 'The command names no app.');
+    m.apps[id] = { Identifier: id, Name: id };
+    sim.receive({ id: `app:${id}`, name: id, type: 'App', settings: forDisplay({ ...(c.Configuration || {}), ...(c.ManifestURL ? { ManifestURL: c.ManifestURL } : {}) }) });
+    latest();
+    return { Identifier: id, State: 'Managed' };
+  },
+  RemoveApplication(c) {
+    delete m.apps[c.Identifier];
+    sim.forget(`app:${c.Identifier}`);
+    latest();
+    return {};
+  },
+  Settings(c) {
+    const items = (c.Settings || []).map((s) => {
+      if (s.Item === 'DeviceName') m.name = s.DeviceName;
+      return { Item: s.Item, Status: 'Acknowledged' };
+    });
+    if (items.length) {
+      sim.receive({ id: 'settings', name: items.map((i) => i.Item).join(', '), type: 'Device settings', settings: forDisplay(Object.fromEntries(c.Settings.map(({ Item, ...rest }) => [Item, rest]))) });
+      latest();
+    }
+    return { Settings: items };
+  },
+  EnableLostMode: (c) => { m.lost = { message: c.Message }; return {}; },
+  DisableLostMode: () => { m.lost = null; return {}; },
+  DeviceLock: () => ({}),
+  ClearPasscode: () => { m.passcodeCleared = true; return {}; },
+  RestartDevice: () => ({}),
+  ShutDownDevice: () => ({}),
+  AvailableOSUpdates: () => ({ AvailableOSUpdates: [] }),
+  OSUpdateStatus: () => ({ OSUpdateStatus: [] }),
+  ScheduleOSUpdate: () => ({ UpdateResults: [] }),
+  ProvisioningProfileList: () => ({ ProvisioningProfileList: [] }),
+  Restrictions: () => ({ GlobalRestrictions: {} }),
+  DeviceConfigured: () => ({}),
+  DeviceLocation: () => (m.lost ? { Latitude: 24.7136, Longitude: 46.6753, HorizontalAccuracy: 10, VerticalAccuracy: 10, Altitude: 612, Speed: 0, Course: 0, Timestamp: now() } : failed(12067, 'MCMDMErrorDomain', 'The device is not in Lost Mode.')),
+  DeclarativeManagement: () => ({}),
+  EraseDevice: () => ({}),
+};
+
+/** Declarative management: the phone reads the list of declarations, fetches new ones and reports. */
+async function declarations() {
+  const ask = async (endpoint, data) => {
+    const answer = await checkIn({ MessageType: 'DeclarativeManagement', Endpoint: endpoint, ...(data ? { Data: Buffer.from(JSON.stringify(data)) } : {}) });
+    if (!answered(`declarations (${endpoint})`, answer)) return null;
+    return data ? {} : JSON.parse(answer.body);
+  };
+  const items = await ask('declaration-items');
+  if (!items) return;
+  const report = { activations: [], assets: [], configurations: [], management: [] };
+  const keep = new Set();
+  for (const [group, singular] of [['Activations', 'activation'], ['Assets', 'asset'], ['Configurations', 'configuration'], ['Management', 'management']]) {
+    for (const item of items.Declarations?.[group] || []) {
+      const d = await ask(`declaration/${singular}/${item.Identifier}`);
+      const valid = Boolean(d?.Type && d.Payload);
+      report[group.toLowerCase()].push({ identifier: item.Identifier, 'server-token': item.ServerToken, active: valid, valid: valid ? 'valid' : 'invalid' });
+      if (group !== 'Configurations' || !valid) continue;
+      keep.add(`ddm:${item.Identifier}`);
+      sim.receive({ id: `ddm:${item.Identifier}`, name: item.Identifier, type: `Declaration: ${d.Type}`, settings: forDisplay(d.Payload) });
+    }
+  }
+  for (const r of sim.received.filter((x) => x.id.startsWith('ddm:') && !keep.has(x.id))) sim.forget(r.id);
+  latest();
+  await ask('status', { StatusItems: { management: { declarations: report }, device: { identifier: { 'serial-number': device.serial, udid: device.udid } } }, Errors: [] });
+}
+
+/** Asks the server for commands and answers each, until it has no more. */
+async function fetchCommands() {
+  const e = m.enrolment;
+  let message = { Status: 'Idle' };
+  let what = 'a request for commands';
+  for (let n = 0; n < 500; n += 1) {
+    const answer = await put(e.serverUrl, 'application/x-apple-aspen-mdm', { ...message, UDID: device.udid });
+    if (!answered(what, answer)) {
+      if (answer.status === 401) {
+        // iOS takes a 401 here as "you are no longer managed" and removes the enrolment.
+        e.done = false;
+        sim.check('enrolled', 'bad', 'The server answered 401, which tells an iPhone to remove its enrolment.');
+      }
+      return n;
+    }
+    if (!answer.body.length) return n;
+    const { CommandUUID, Command } = parsePlist(answer.body);
+    const type = Command?.RequestType || '';
+    let result;
+    if (!Object.hasOwn(COMMANDS, type)) {
+      // Not saying "Acknowledged" to something the simulator did not do.
+      result = failed(12021, 'MCMDMErrorDomain', `“${type}” is not a command this simulator knows.`);
+    } else {
+      try {
+        result = COMMANDS[type](Command);
+      } catch (err) {
+        result = failed(12024, 'MCMDMErrorDomain', err.message);
+      }
+    }
+    message = { Status: 'Acknowledged', CommandUUID, ...result };
+    const bad = message.Status === 'Error';
+    what = `the result of ${type}`;
+    sim.say(bad ? `Could not carry out ${type}` : `Carried out ${type}`, { ok: !bad, detail: bad ? message.ErrorChain[0].LocalizedDescription : '' });
+    sim.save();
+    if (type === 'DeclarativeManagement') await declarations();
+    if (type === 'EraseDevice') {
+      await put(e.serverUrl, 'application/x-apple-aspen-mdm', { ...message, UDID: device.udid });
+      erase();
+      return n + 1;
+    }
+  }
+  return 500;
+}
+
+function erase() {
+  Object.assign(m, { profiles: {}, apps: {}, enrolment: null, name: undefined, lost: null, passcodeCleared: false });
+  sim.forget();
+  facts();
+  sim.check('settings', 'wait', 'The phone was erased.');
+  sim.check('enrolled', 'wait', 'The phone was erased and starts over.');
+  sim.say('The phone was erased');
+}
+
+// One conversation at a time, as on a real phone. A push during one means one more after it.
+let busy = null;
+let again = false;
+function talk() {
+  if (busy) { again = true; return busy; }
+  busy = (async () => {
+    let done = 0;
+    do {
+      again = false;
+      if (!m.enrolment?.done) break;
+      done += await fetchCommands();
+    } while (again);
+    return done;
+  })().catch((err) => {
+    sim.check('answers', 'bad', err.message);
+    sim.say('Could not talk to the server', { ok: false, detail: err.message });
+    return 0;
+  }).finally(() => { busy = null; });
+  return busy;
+}
+
+// ---- staying connected --------------------------------------------------------------------
+
+let hangUp = null;
+let listeningFor = '';
+function listenForPushes() {
+  const e = m.enrolment;
+  if (!APNS || listeningFor === e.token) return;
+  hangUp?.();
+  listeningFor = e.token;
+  hangUp = subscribe(`${APNS}/_sim/courier?${new URLSearchParams({ token: e.token, topic: e.topic, serial: device.serial })}`, {
+    onUp: () => { if (sim.checks[1].state !== 'ok') sim.check('push', 'wait', 'Connected to the Apple simulator, waiting for a push.'); },
+    onDown: (why) => { sim.check('push', 'bad', `Lost the Apple simulator: ${why}. Trying again.`); },
+    onLine: (push) => {
+      if (push.payload?.mdm !== e.magic) {
+        sim.check('push', 'bad', 'A push arrived, but not a wake-up for this enrolment, so an iPhone ignores it.');
+        sim.say('Ignored a push', { ok: false, detail: 'its “mdm” value is not the one the phone gave the server' });
+        return;
+      }
+      sim.check('push', 'ok', 'The last push woke the phone, and it asked the server for commands.');
+      sim.say('Push arrived', { ok: true });
+      talk();
+    },
+  });
+}
+
+let wake = () => {};
+sim.actions.checkin = async () => {
+  if (!m.enrolment?.done) { wake(); return 'The phone is not enrolled yet. It is trying again now.'; }
+  const n = await talk();
+  return n ? `The phone asked the server and carried out ${n} command${n === 1 ? '' : 's'}.` : 'The phone asked the server. There were no commands waiting.';
+};
+sim.actions.enrol = async () => {
+  if (busy) await busy;
+  if (m.enrolment) m.enrolment.done = false;
+  unused = null;
+  wake();
+  return 'The phone is enrolling again.';
+};
+sim.actions.erase = async () => {
+  if (busy) await busy;
+  erase();
+  wake();
+  return 'Erased the phone. It enrols again as if it were new.';
+};
+
+listen(sim);
+
+if (!APNS) sim.check('push', 'wait', 'No Apple simulator is linked, so no push can arrive. The phone asks the server every 15 seconds instead.');
+if (m.enrolment?.done) sim.check('enrolled', 'ok', `Enrolled at ${m.enrolment.serverUrl} since ${m.enrolment.at.slice(0, 10)}.`);
+
+for (let wait = 3000; ;) {
+  let pause = POLL;
+  if (!m.enrolment?.done) {
+    try {
+      const done = await enrol();
+      pause = done ? 0 : 5000;
+      wait = 3000;
+    } catch (err) {
+      sim.check('enrolled', 'bad', err.message);
+      sim.say('Could not enrol', { ok: false, detail: err.message });
+      pause = wait;
+      wait = Math.min(wait * 2, 30000);
+    }
+  }
+  if (m.enrolment?.done) {
+    listenForPushes();
+    if (!APNS) await talk();
+  }
+  await Promise.race([sleep(pause), new Promise((r) => { wake = r; })]);
+}
