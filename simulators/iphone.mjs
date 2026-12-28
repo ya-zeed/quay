@@ -178,6 +178,24 @@ function readProfile(body) {
   return profile;
 }
 
+/** Says what a server sent in place of a profile, with passwords and tokens left out. */
+function describeAnswer({ body, headers = {} }, err) {
+  const type = String(headers['content-type'] || '').split(';')[0] || 'no content type';
+  const text = body.toString('utf8').trim();
+  if (!text) return 'The answer is empty.';
+  if (/^<(!doctype html|html)/i.test(text)) return 'It is a web page. A person signs in on such a page; the simulated phone cannot. Give it the address that returns the profile itself.';
+  if (/^[[{"]/.test(text)) {
+    try {
+      const data = JSON.parse(text);
+      const inside = /<plist|PD94bWwg|<\?xml/.test(text) ? ' The profile seems to be inside it: an iPhone needs the profile alone, as application/x-apple-aspen-config.' : '';
+      return `It is JSON (${type}): ${JSON.stringify(forDisplay(data)).slice(0, 300)}.${inside}`;
+    } catch { /* it only looks like JSON */ }
+  }
+  if (/^-----BEGIN|^(PD94bWwg|MII)[A-Za-z0-9+/=\s]+$/.test(text)) return `It is the profile written as text (base64 or PEM, ${type}). An iPhone needs the bytes themselves.`;
+  if (body[0] === 0x30 || /<plist/.test(text)) return err.message;
+  return `It is ${type} and starts with: ${/[\x00-\x08\ufffd]/.test(text.slice(0, 120)) ? '(binary data)' : text.replace(/\s+/g, ' ').slice(0, 120)}`;
+}
+
 /** Where the enrolment profile comes from: an address, Apple's device assignment, or the linked server. */
 async function findProfile(id) {
   const signer = id || ownIdentity();
@@ -192,11 +210,12 @@ async function findProfile(id) {
       throw new Error(`The phone could not open ${what}, ${url}. ${err.message}`);
     }
     if (answer.status !== 200) throw new Error(`${url} answered ${answer.status} instead of an enrolment profile. ${snippet(answer.body)}`.trim());
-    if (/html/i.test(answer.headers['content-type'] || '') || /^\s*<(!doctype html|html)/i.test(answer.body.toString('utf8', 0, 200))) {
-      throw new Error(`${url} answered with a web page instead of an enrolment profile${answer.redirected ? `, after sending the phone on to ${answer.redirected}` : ''}. A person signs in on such a page; the simulated phone cannot. Give it the address that returns the profile itself.`);
-    }
     if (answer.untrusted) sim.say('A real iPhone would refuse this server’s certificate', { ok: false, detail: answer.untrusted });
-    return { profile: readProfile(answer.body), what };
+    try {
+      return { profile: readProfile(answer.body), what };
+    } catch (err) {
+      throw new Error(`${url} answered, but not with an enrolment profile${answer.redirected ? `, after sending the phone on to ${answer.redirected}` : ''}. ${describeAnswer(answer, err)}`);
+    }
   };
   if (ENROLL_URL) {
     try {
