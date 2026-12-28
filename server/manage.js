@@ -3,6 +3,7 @@
 // checked against a strict pattern and values are passed as arguments or variables, never
 // pasted into a shell command.
 import { PassThrough } from 'node:stream';
+import { STEP_PROVISIONER, simulatorCa } from '../shared/simulators.js';
 import { getDocker } from './docker.js';
 
 class Refused extends Error {
@@ -285,10 +286,33 @@ const stepCa = {
   async info(container) {
     const out = await run(container, { cmd: ['sh', '-c', 'cat "$STEPPATH/certs/root_ca.crt" "$STEPPATH/certs/intermediate_ca.crt" 2>/dev/null || cat /home/step/certs/root_ca.crt /home/step/certs/intermediate_ca.crt'] });
     if (out.code !== 0 || !/-----BEGIN CERTIFICATE-----/.test(out.stdout)) throw refuse('step-ca has not written its certificates yet. Wait until it has started once, then try again.');
-    return { certificates: out.stdout };
+    const list = await run(container, { cmd: ['sh', '-c', 'p=$(sed -n \'s/.*"address": *"[^"]*:\\([0-9]*\\)".*/\\1/p\' "${STEPPATH:-/home/step}/config/ca.json" | head -1); curl -fsk "https://127.0.0.1:${p:-9000}/provisioners?limit=100"'] });
+    return { certificates: out.stdout, simulator: list.stdout.includes(`"name":"${STEP_PROVISIONER}"`) };
   },
-  async act() {
-    throw refuse('step-ca has nothing to change from here.');
+  // One provisioner that issues certificates to the simulated phones after they attest, and
+  // trusts the simulators' authority for that. The other provisioners stay as they are.
+  async act(container, { action }) {
+    if (!['addSimulator', 'removeSimulator'].includes(action)) throw refuse('Unknown action.');
+    await containerEnv(container);
+    const add = action === 'addSimulator';
+    const have = (await stepCa.info(container)).simulator;
+    if (have === add) return add ? 'step-ca already accepts the simulated phones.' : 'step-ca does not accept the simulated phones.';
+    // The running configuration says how step-ca is managed; the variables only count at its first start.
+    const config = JSON.parse((await run(container, { cmd: ['sh', '-c', 'cat "${STEPPATH:-/home/step}/config/ca.json"'] })).stdout);
+    const remote = Boolean(config.authority?.enableAdmin);
+    const names = config.dnsNames || [];
+    const url = `https://${names.includes('localhost') ? 'localhost' : names[0] || 'localhost'}:${String(config.address || '').split(':').pop() || '9000'}`;
+    const script = [
+      'set -e', 'd=$(mktemp -d)', 'trap \'rm -rf "$d"\' EXIT', 'umask 077', 'printf %s "$QUAY_CA" > "$d/ca.pem"', 'P="${STEPPATH:-/home/step}"',
+      'if [ -n "$DOCKER_STEPCA_INIT_PASSWORD" ]; then printf %s "$DOCKER_STEPCA_INIT_PASSWORD" > "$d/pw"; elif [ -n "$DOCKER_STEPCA_INIT_PASSWORD_FILE" ]; then cat "$DOCKER_STEPCA_INIT_PASSWORD_FILE" > "$d/pw"; else cat "$P/secrets/password" > "$d/pw"; fi',
+      `set -- ${add ? `add ${STEP_PROVISIONER} --type ACME --challenge device-attest-01 --attestation-format apple --attestation-roots "$d/ca.pem"` : `remove ${STEP_PROVISIONER}`}`,
+      remote
+        ? 'step ca provisioner "$@" --admin-subject "${DOCKER_STEPCA_INIT_ADMIN_SUBJECT:-step}" --admin-provisioner "${DOCKER_STEPCA_INIT_PROVISIONER_NAME:-admin}" --admin-password-file "$d/pw" --ca-url "$QUAY_URL" --root "$P/certs/root_ca.crt" </dev/null'
+        : 'step ca provisioner "$@" --ca-config "$P/config/ca.json" </dev/null; kill -HUP 1',
+    ].join('\n');
+    const out = await run(container, { cmd: ['sh', '-c', script], env: [`QUAY_CA=${simulatorCa()}`, `QUAY_URL=${url}`], timeout: 30000 });
+    if (out.code !== 0) throw refuse(`step-ca did not ${add ? 'add' : 'remove'} the provisioner: ${(out.stderr || out.stdout).trim().split('\n').pop() || `exit code ${out.code}`}`);
+    return add ? 'step-ca now accepts the simulated phones, through a provisioner of their own.' : 'step-ca no longer accepts the simulated phones.';
   },
 };
 

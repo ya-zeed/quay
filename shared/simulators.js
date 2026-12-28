@@ -30,10 +30,12 @@ export const SIM_HOSTS = {
 export const SIM_SETTINGS = {
   'apple-server': [{ key: 'VPP_NOTIFY_URL', label: 'Send VPP notifications to', placeholder: 'http://api-1:3000/vpp/notifications', hint: 'Optional. Needed when your server registers its public address: the simulator never sends anything outside this machine’s Docker network by itself.' }],
   'google-server': [{ key: 'PUBSUB_PUSH_URL', label: 'Send status reports to', placeholder: 'http://api-1:3000/google/notifications', hint: 'Optional. The address in your server that Pub/Sub pushes device notifications to.' }],
-  iphone: [{ key: 'ENROLL_URL', label: 'Enrolment profile address', placeholder: 'http://api-1:3000/enroll', hint: 'Optional. The phone downloads this profile first and follows it, SCEP included. Left empty, it enrols straight in the linked NanoMDM.' }],
+  iphone: [{ key: 'ENROLL_CERT_HEADER', label: 'Certificate header', placeholder: 'x-client-cert', hint: 'Optional. The phone shows its certificate when it connects (mTLS). When your server reads it from a header that a proxy sets instead, name that header.' }, { key: 'ENROLL_URL', label: 'Enrolment profile address', placeholder: 'http://api-1:3000/enroll', hint: 'Optional. The phone downloads this profile first and follows it, SCEP included. Left empty, it enrols straight in the linked NanoMDM.' }],
   samsung: [{ key: 'ENROLLMENT_TOKEN', label: 'Enrolment token', placeholder: 'the newest one', hint: 'Optional. Left empty, the phone uses the newest token your server creates.' }],
 };
 
+/** The ACME provisioner step-ca gets for the simulated phones. */
+export const STEP_PROVISIONER = 'quay-simulator';
 const CA_FILE = 'quay-simulator-ca.pem';
 /** Go and OpenSSL programs read every certificate in this folder; Node is pointed at the file. */
 export const SIM_CA_PATH = `/etc/ssl/certs/${CA_FILE}`;
@@ -45,6 +47,8 @@ export function provideSimulators(given) {
   kit = given?.files && given?.ca ? given : null;
 }
 export const hasSimulatorKit = () => Boolean(kit);
+/** The certificate of the simulators' authority, without its key. */
+export const simulatorCa = () => kit?.ca.cert || '';
 
 const file = (name, target, content) => ({ type: 'bind', source: `./${name}`, target, readOnly: true, generated: name, shared: true, content });
 const dependsOn = (svc, id) => (svc.dependsOn || []).some((d) => d.service === id);
@@ -59,6 +63,7 @@ function fill(svc, key, value, secret = false) {
 }
 
 const nanoAddress = (nano) => `http://${nano.id}:${flag(nano, 'listen').split(':').pop() || '9000'}`;
+const stepPort = (step) => (step.env.find((e) => e.key === 'DOCKER_STEPCA_INIT_ADDRESS')?.value || '').split(':').pop() || '9000';
 const networksOf = (svc) => {
   const n = svc.extra?.networks;
   return Array.isArray(n) ? n : n && typeof n === 'object' ? Object.keys(n) : ['default'];
@@ -87,6 +92,7 @@ export function withSimulators(canvas) {
   const of = (kind) => sims.filter((s) => s.kind === kind);
   const linked = (svc, list) => list.find((x) => dependsOn(svc, x.id));
   const nanos = others.filter((s) => s.kind === 'nanomdm');
+  const steps = others.filter((s) => s.kind === 'step-ca');
   const warn = (service, message) => issues.push({ level: 'warn', service, message });
   if (!kit) {
     for (const s of sims) issues.push({ level: 'error', service: s.id, message: 'The simulator’s files are not loaded yet. Reload Quay and try again.' });
@@ -112,6 +118,8 @@ export function withSimulators(canvas) {
     const nano = linked(phone, nanos);
     const apple = linked(phone, of('apple-server'));
     if (apple) fill(phone, 'APNS_URL', `http://${apple.id}:8080`);
+    const step = linked(phone, steps);
+    if (step) fill(phone, 'ACME_URL', `https://${step.id}:${stepPort(step)}/acme/${STEP_PROVISIONER}/directory`);
     if (!nano) continue;
     fill(phone, 'MDM_URL', `${nanoAddress(nano)}/mdm`);
     if (/(?:^|\s)-{1,2}checkin(?:\s|=true|$)/.test(nano.command || '')) fill(phone, 'MDM_CHECKIN_URL', `${nanoAddress(nano)}/checkin`);
@@ -123,8 +131,9 @@ export function withSimulators(canvas) {
   }
 
   for (const svc of others) {
-    // The phone signs in to NanoMDM with a certificate of the simulators' authority.
-    if (svc.kind === 'nanomdm' && of('iphone').some((p) => dependsOn(p, svc.id))) {
+    // A phone signs in to NanoMDM with a certificate of the simulators' authority, unless it
+    // attests: then its certificate comes from your step-ca, which NanoMDM trusts already.
+    if (svc.kind === 'nanomdm' && of('iphone').some((p) => dependsOn(p, svc.id) && !linked(p, steps))) {
       const own = nanoCa(svc);
       if (own || svc.simulatorCa) {
         try {

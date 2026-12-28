@@ -287,10 +287,16 @@ Good to know:
 - The simulators' certificate authority is made once per install. Go and Node.js
   services trust it by themselves; PHP, Python and Java may need it added:
   `/etc/ssl/certs/quay-simulator-ca.pem` in the container.
+- **A server that wants a certificate before enrolling** (401 or 403 from your enrolment
+  address): press **Attest with step-ca** in the iPhone's tab. The phone then goes through
+  ACME device attestation with the step-ca on the canvas, and shows the certificate over
+  mTLS, or in a header you name. step-ca gets a provisioner called `quay-simulator` for
+  this, because its usual one accepts only attestations signed by Apple. Your server and
+  NanoMDM have to trust the root of that step-ca. Use it on a step-ca for testing only.
 - A backend outside Docker can call the simulators directly: Apple's DEP API at
   `http://localhost:8180`, Google at `http://localhost:8181`.
 - Not covered: Pub/Sub over gRPC (the Google simulator can push notifications to an
-  address instead), Managed Google Play, ACME device attestation, and whether Apple or
+  address instead), Managed Google Play, Apple's own signature on an attestation, and whether Apple or
   Google would accept your real certificate or account. The simulator cannot check a
   signature made with a real account's key.
 

@@ -4,11 +4,14 @@
 import crypto from 'node:crypto';
 import { encryptFor, decryptWith, keyPem, makeCertificate, makeRequest, newKey, octet, openMessage, pem, printable, signMessage } from './der.mjs';
 import { parsePlist, toPlist } from './plist.mjs';
+import { attest } from './acme.mjs';
 import { ca, call, createSim, forDisplay, listen, now, sleep, subscribe } from './common.mjs';
 
 const env = (key) => (process.env[key] || '').trim();
 const APNS = env('APNS_URL').replace(/\/+$/, '');
 const ENROLL_URL = env('ENROLL_URL');
+const ENROLL_CERT_HEADER = env('ENROLL_CERT_HEADER');
+const ACME_URL = env('ACME_URL');
 const MDM_URL = env('MDM_URL');
 const CHECKIN_URL = env('MDM_CHECKIN_URL');
 const CERT_HEADER = env('MDM_CERT_HEADER');
@@ -95,6 +98,21 @@ function ownIdentity() {
   return { cert: makeCertificate({ subject: { cn: device.serial, o: 'Quay simulator' }, key, issuer: ca(), days: 365, use: 'client' }), key: keyPem(key), own: true };
 }
 
+/** Attests to the ACME server and gets a certificate, as the profile or the link in Quay says. */
+async function attested(payload = {}, trust = []) {
+  const fill = (s) => String(s).replace(/%SerialNumber%/g, device.serial).replace(/%HardwareUUID%|%UDID%/g, device.udid);
+  const flat = (payload.Subject || []).flat();
+  const part = (name) => flat.find(([k]) => k === name)?.[1];
+  const identity = await attest({
+    // The provisioner set up for the simulators wins: the one in a profile trusts only Apple's attestation.
+    directory: ACME_URL || payload.DirectoryURL, device, trust,
+    identifier: payload.ClientIdentifier ? fill(payload.ClientIdentifier) : device.serial,
+    subject: { cn: fill(part('CN') || device.serial), ...(part('O') ? { o: fill(part('O')) } : {}) },
+  });
+  sim.say('Attested, and got a certificate', { ok: true, detail: new crypto.X509Certificate(identity.cert).issuer.replace(/\n/g, ', ') });
+  return identity;
+}
+
 // ---- talking to the MDM server ------------------------------------------------------------
 
 const snippet = (body) => body.toString('utf8').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
@@ -121,7 +139,7 @@ function answered(what, answer) {
   const e = m.enrolment;
   const why = snippet(answer.body);
   const hint = answer.status === 400 || answer.status === 401 || answer.status === 403
-    ? e?.identity?.own ? ' The server must trust the simulator’s certificate: link the phone to NanoMDM in Quay and deploy NanoMDM again.' : !e?.signMessage && !CERT_HEADER && /^http:/.test(e?.serverUrl || '') ? ' The profile does not turn on SignMessage, so the phone’s certificate never reaches the server.' : ' The server did not accept the phone’s certificate.'
+    ? e?.identity?.issued ? ' The server does not accept the certificate the phone got by attesting. NanoMDM’s CA file must hold the certificates of that step-ca.' : e?.identity?.own ? ' The server must trust the simulator’s certificate: link the phone to NanoMDM in Quay and deploy NanoMDM again.' : !e?.signMessage && !CERT_HEADER && /^http:/.test(e?.serverUrl || '') ? ' The profile does not turn on SignMessage, so the phone’s certificate never reaches the server.' : ' The server did not accept the phone’s certificate.'
     : '';
   sim.check('answers', 'bad', `The server answered ${answer.status} to ${what}.${why ? ` It said: ${why}.` : ''}${hint}`);
   sim.say(`${what} was refused with ${answer.status}`, { ok: false, detail: why });
@@ -140,20 +158,27 @@ function readProfile(body) {
 }
 
 /** Where the enrolment profile comes from: an address, Apple's device assignment, or the linked server. */
-async function findProfile() {
+async function findProfile(id) {
   const fetchFrom = async (url, options, what) => {
     const answer = await call(url, options);
     if (answer.status !== 200) throw new Error(`${url} answered ${answer.status} instead of an enrolment profile. ${snippet(answer.body)}`.trim());
     if (answer.untrusted) sim.say('A real iPhone would refuse this server’s certificate', { ok: false, detail: answer.untrusted });
     return { profile: readProfile(answer.body), what };
   };
-  if (ENROLL_URL) return fetchFrom(ENROLL_URL, {}, 'the enrolment address');
+  if (ENROLL_URL) {
+    try {
+      return await fetchFrom(ENROLL_URL, { identity: id, headers: id && ENROLL_CERT_HEADER ? { [ENROLL_CERT_HEADER.toLowerCase()]: encodeURIComponent(id.cert) } : {} }, 'the enrolment address');
+    } catch (err) {
+      if (!/ answered 40[13] /.test(err.message)) throw err;
+      throw new Error(`${err.message} ${id ? `The phone showed the certificate it got by attesting${ENROLL_CERT_HEADER ? ` (also in ${ENROLL_CERT_HEADER})` : ''}, and the server did not accept it. Check which CA your server trusts, and what else it checks.` : 'If your server wants a certificate from step-ca first, let the phone attest: see “Attest with step-ca” in its tab.'}`);
+    }
+  }
   if (APNS) {
     const { profile } = JSON.parse((await call(`${APNS}/_sim/activate`, { method: 'POST', body: JSON.stringify({ serial: device.serial, model: device.name }) })).body);
     if (profile?.url) {
       const about = toPlist({ UDID: device.udid, SERIAL: device.serial, PRODUCT: device.model, VERSION: device.build, OS_VERSION: device.os, LANGUAGE: 'en', IMEI: device.imei });
-      const id = ownIdentity();
-      return fetchFrom(profile.url, { method: 'POST', headers: { 'content-type': 'application/pkcs7-signature' }, body: signMessage({ content: Buffer.from(about), cert: id.cert, key: id.key }), trust: (profile.anchor_certs || []).map((c) => pem('CERTIFICATE', Buffer.from(c, 'base64'))) }, 'Apple’s device assignment');
+      const signer = id || ownIdentity();
+      return fetchFrom(profile.url, { identity: id, method: 'POST', headers: { 'content-type': 'application/pkcs7-signature' }, body: signMessage({ content: Buffer.from(about), cert: signer.cert, key: signer.key }), trust: (profile.anchor_certs || []).map((c) => pem('CERTIFICATE', Buffer.from(c, 'base64'))) }, 'Apple’s device assignment');
     }
   }
   if (MDM_URL) {
@@ -169,7 +194,16 @@ async function findProfile() {
 let unused = null;
 
 async function enrol() {
-  const found = await findProfile();
+  // A server that guards its enrolment address wants to see the certificate before the profile.
+  let first = null;
+  if (ACME_URL && (ENROLL_URL || MDM_URL || APNS)) {
+    try {
+      first = await attested();
+    } catch (err) {
+      throw new Error(`The phone could not attest: ${err.message.replace(/\.$/, '')}.`);
+    }
+  }
+  const found = await findProfile(first);
   if (!found) {
     sim.check('enrolled', 'wait', 'The phone has no server to enrol in. Link it to NanoMDM, or give it the address of an enrolment profile.');
     return false;
@@ -192,9 +226,15 @@ async function enrol() {
       throw new Error(`The phone could not get its certificate: ${err.message.replace(/\.$/, '')}.`);
     }
     sim.say('Got a certificate from the SCEP server', { ok: true, detail: new crypto.X509Certificate(identity.cert).issuer.replace(/\n/g, ', ') });
+  } else if (wanted?.PayloadType === 'com.apple.security.acme') {
+    try {
+      identity = await attested(wanted, trust);
+    } catch (err) {
+      throw new Error(`The phone could not get its certificate: ${err.message.replace(/\.$/, '')}.`);
+    }
   } else {
-    identity = ownIdentity();
-    if (wanted) sim.say('Used the simulator’s own certificate', { detail: `the profile asks for ${wanted.PayloadType}, which only works on a real iPhone` });
+    identity = first || ownIdentity();
+    if (wanted) sim.say(first ? 'Used the certificate from attesting' : 'Used the simulator’s own certificate', { detail: `the profile asks for ${wanted.PayloadType}, which only works on a real iPhone` });
   }
 
   m.enrolment = {
@@ -204,8 +244,8 @@ async function enrol() {
     dep: found.what.startsWith('Apple'), token: crypto.randomBytes(32).toString('hex'), magic: crypto.randomUUID().toUpperCase(), done: false,
   };
   const e = m.enrolment;
-  const first = await checkIn({ MessageType: 'Authenticate', Topic: e.topic, SerialNumber: device.serial, Model: device.model, ModelName: 'iPhone', ProductName: device.model, DeviceName: device.name, OSVersion: device.os, BuildVersion: device.build, IMEI: device.imei });
-  if (!answered('Authenticate', first)) throw new Error(`The server refused the phone with ${first.status}. ${snippet(first.body)}`.trim());
+  const hello = await checkIn({ MessageType: 'Authenticate', Topic: e.topic, SerialNumber: device.serial, Model: device.model, ModelName: 'iPhone', ProductName: device.model, DeviceName: device.name, OSVersion: device.os, BuildVersion: device.build, IMEI: device.imei });
+  if (!answered('Authenticate', hello)) throw new Error(`The server refused the phone with ${hello.status}. ${snippet(hello.body)}`.trim());
   const second = await checkIn({ MessageType: 'TokenUpdate', Topic: e.topic, Token: Buffer.from(e.token, 'hex'), PushMagic: e.magic, UnlockToken: crypto.randomBytes(16), AwaitingConfiguration: false });
   if (!answered('TokenUpdate', second)) throw new Error(`The server refused the phone’s push token with ${second.status}. ${snippet(second.body)}`.trim());
   e.done = true;
@@ -483,6 +523,11 @@ if (m.enrolment?.done) sim.check('enrolled', 'ok', `Enrolled at ${m.enrolment.se
 
 for (let wait = 3000; ;) {
   let pause = POLL;
+  // step-ca's certificates last a day by default. The phone starts over with a fresh one.
+  if (m.enrolment?.done && new Date(new crypto.X509Certificate(m.enrolment.identity.cert).validTo) < new Date()) {
+    m.enrolment.done = false;
+    sim.say('The phone’s certificate ran out, so it enrols again');
+  }
   if (!m.enrolment?.done) {
     try {
       const done = await enrol();

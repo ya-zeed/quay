@@ -225,3 +225,22 @@ test('the addresses in a backend say where they lead during the test', async () 
     IOS_VPP_URL: 'sim', IOS_ITUNES_URL: 'sim', IOS_DEP_URL: 'sim', IOS_NANO_URL: 'outside', IOS_ACME_URL: 'stack', FEEDBACK: 'real', IOS_SELF: 'self',
   });
 });
+
+test('a phone linked to step-ca attests there, and NanoMDM keeps its own CA', () => {
+  const stack = simulated();
+  link(stack, 'iphone', 'step-ca');
+  byId(stack, 'nanomdm').simulatorCa = true;
+  const full = withSimulators(stack);
+  assert.equal(byId(full.stack, 'iphone').env.find((e) => e.key === 'ACME_URL').value, 'https://step-ca:9000/acme/quay-simulator/directory');
+  assert.ok(byId(full.stack, 'nanomdm').volumes.some((v) => v.source === './nanomdm/certs'), 'its certificate folder stays');
+  assert.ok(!full.issues.some((i) => /refuses the simulated iPhone/.test(i.message)));
+  assert.ok(!buildCompose(stack, { mode: 'production' }).yaml.includes('quay-simulator'));
+});
+
+test('an attestation carries the serial number, the ID and the challenge', async () => {
+  const { cbor } = await import('../simulators/acme.mjs');
+  assert.equal(cbor({ fmt: 'apple', a: [Buffer.from([1, 2])] }).toString('hex'), 'a263666d74656170706c65616181420102');
+  assert.equal(cbor(Buffer.alloc(300)).subarray(0, 3).toString('hex'), '59012c');
+  const cert = makeCertificate({ subject: { cn: 'x' }, key: newKey(), issuer: ca, extra: [['1.2.840.113635.100.8.9.1', Buffer.from('SERIAL1')]] });
+  assert.ok(new crypto.X509Certificate(cert).raw.includes(Buffer.from('SERIAL1')));
+});

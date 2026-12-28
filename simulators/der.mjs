@@ -115,9 +115,10 @@ function certFields(der) {
 
 /**
  * Makes a certificate for `key`. `issuer` is { cert, key } in PEM; without it the
- * certificate signs itself. `names` are DNS names, `use` is 'server' or 'client'.
+ * certificate signs itself. `names` are DNS names, `use` is 'server' or
+ * 'client', `extra` is more extensions as [OID, bytes].
  */
-export function makeCertificate({ subject, key, issuer, days = 825, ca = false, names = [], use }) {
+export function makeCertificate({ subject, key, issuer, days = 825, ca = false, names = [], use, extra = [] }) {
   const subjectName = name(subject);
   const signer = issuer ? crypto.createPrivateKey(issuer.key) : key;
   const issuerDer = issuer ? new crypto.X509Certificate(issuer.cert).raw : null;
@@ -131,6 +132,7 @@ export function makeCertificate({ subject, key, issuer, days = 825, ca = false, 
   if (issuer) extensions.push(ext('2.5.29.35', false, seq(tlv(0x80, sha1(spkiOf(signer))))));
   if (use) extensions.push(ext('2.5.29.37', false, seq(oid(use === 'server' ? '1.3.6.1.5.5.7.3.1' : '1.3.6.1.5.5.7.3.2'))));
   if (names.length) extensions.push(ext('2.5.29.17', false, seq(...names.map((n) => tlv(0x82, Buffer.from(n))))));
+  for (const [id, value] of extra) extensions.push(ext(id, false, value));
   const serial = crypto.randomBytes(16);
   serial[0] = (serial[0] & 0x7f) | 0x40;
   const tbs = seq(

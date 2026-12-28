@@ -162,6 +162,61 @@ function Trust({ nano }) {
   );
 }
 
+/** For servers that let a phone enrol only with a certificate step-ca gave it for attesting. */
+function Attest({ svc, stack }) {
+  const connect = useStore((s) => s.connect);
+  const disconnect = useStore((s) => s.disconnect);
+  const notify = useStore((s) => s.notify);
+  const step = stack.services.find((s) => s.kind === 'step-ca' && depends(svc, s.id)) || stack.services.find((s) => s.kind === 'step-ca');
+  const container = useStore((s) => (step ? s.matched[step.id] : null));
+  const [accepts, setAccepts] = useState(null); // does step-ca have the provisioner for simulated phones?
+  const [busy, setBusy] = useState(false);
+  const running = isUp(statusOf(container));
+  const containerId = container?.id;
+  useEffect(() => {
+    let stale = false;
+    setAccepts(null);
+    if (running) api.manageInfo(containerId, 'step-ca').then((r) => { if (!stale) setAccepts(r.simulator); }, () => {});
+    return () => { stale = true; };
+  }, [running, containerId]);
+  if (!step) return null;
+  const on = depends(svc, step.id);
+  const set = async (next) => {
+    setBusy(true);
+    try {
+      await api.manage(containerId, 'step-ca', { action: next ? 'addSimulator' : 'removeSimulator' });
+      setAccepts(next);
+      if (next && !on) connect(svc.id, step.id);
+      if (!next && on) disconnect(svc.id, step.id);
+      notify(next ? `${step.id} accepts the simulated phones now. Deploy ${svc.id} to let it attest.` : `${step.id} no longer accepts the simulated phones.`, 'ok');
+    } catch (err) {
+      notify(err.message, 'bad');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section>
+      <h3>Attest with step-ca</h3>
+      <p className="muted">
+        {on && accepts ? `The phone proves itself to ${step.id}, gets a certificate from it, and shows that to your server.`
+          : 'If your server answers 401 or 403 because it wants a certificate from step-ca, let the phone attest first, as a real iPhone does.'}
+      </p>
+      {!running ? <p className="finding finding-info">Start {step.id} first.</p> : (
+        <div className="btn-row">
+          {on && accepts
+            ? <button type="button" className="btn btn-small" disabled={busy} onClick={() => set(false)}>{busy ? 'Working…' : 'Stop attesting'}</button>
+            : <button type="button" className="btn btn-small" disabled={busy || accepts === null} onClick={() => set(true)}>{busy ? 'Working…' : 'Attest with step-ca'}</button>}
+        </div>
+      )}
+      <p className="field-hint">
+        This adds a provisioner called quay-simulator to {step.id}, which gives certificates to simulated phones only; the others stay as they are. Use it on a step-ca for testing, not on
+        one your real servers trust. Your server has to trust the root of this {step.id}, and so does NanoMDM. Stop attesting removes it.
+      </p>
+    </section>
+  );
+}
+
 export default function SimulatorPanel({ svc, container }) {
   const stack = useStore((s) => s.stack);
   const matched = useStore((s) => s.matched);
@@ -226,7 +281,7 @@ export default function SimulatorPanel({ svc, container }) {
       <p className="muted">{ABOUT[svc.kind]}</p>
 
       {missing ? <p className="finding finding-info">{missing}</p> : null}
-      {nano ? <Trust nano={nano} /> : null}
+      {nano && !near.some((s) => s.kind === 'step-ca') ? <Trust nano={nano} /> : null}
       {issues.map((i, n) => <p key={n} className={`finding finding-${i.level}`}><strong>{i.service}</strong>: {i.message}</p>)}
       {connected && stale.length ? (
         <div className="finding finding-warn sim-trust">
@@ -262,6 +317,8 @@ export default function SimulatorPanel({ svc, container }) {
       ) : null}
 
       {server ? <Clients svc={svc} stack={stack} /> : null}
+
+      {svc.kind === 'iphone' ? <Attest svc={svc} stack={stack} /> : null}
 
       {SIM_SETTINGS[svc.kind].length ? (
         <section>
