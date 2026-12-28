@@ -99,7 +99,10 @@ export function withSimulators(canvas) {
     return { stack, issues };
   }
 
+  const published = stack.services.flatMap((s) => (s.ports || []).filter((p) => p.host && p.container && p.access !== 'internal' && (p.protocol || 'tcp') === 'tcp').map((p) => `${p.host}=${s.id}:${p.container}`));
   for (const sim of sims) {
+    // Addresses of this machine in your settings lead to the service that publishes the port.
+    if (!sim.env.some((e) => e.key === 'LOCAL_PORTS')) sim.env.push({ key: 'LOCAL_PORTS', value: published.join(','), secret: false });
     for (const [name, text] of Object.entries(kit.files)) sim.volumes.push(file(`quay-sim-${name}`, `${SIM_DIR}/${name}`, text));
     sim.volumes.push(file(CA_FILE, `${SIM_DIR}/ca.pem`, kit.ca.cert), file('quay-simulator-ca-key.pem', `${SIM_DIR}/ca-key.pem`, kit.ca.key));
     // A simulator has to share a network with every service on the other end of its lines.

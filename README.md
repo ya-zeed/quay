@@ -294,6 +294,14 @@ Good to know:
   this, because its usual one accepts only attestations signed by Apple. The phone also
   sends `x-apple-aspen-deviceinfo`, signed with that certificate. Your server and
   NanoMDM have to trust the root of that step-ca. Use it on a step-ca for testing only.
+- NanoMDM does not create its own PostgreSQL tables, and answers every request with an
+  error until they exist. Its Manage tab and the simulators' tabs then offer **Create the
+  tables**. When another application has tables with the same names (`users`, `devices`),
+  Quay offers a separate database instead. This is for the database on this machine: the
+  one in production needs its tables too (`server/nanomdm-schema.sql`).
+- An address of this machine in your settings, such as `https://192.168.1.20:3333`, leads the
+  simulators to the service on the canvas that publishes that port, when nothing answers
+  there from inside Docker.
 - A backend outside Docker can call the simulators directly: Apple's DEP API at
   `http://localhost:8180`, Google at `http://localhost:8181`.
 - Not covered: Pub/Sub over gRPC (the Google simulator can push notifications to an

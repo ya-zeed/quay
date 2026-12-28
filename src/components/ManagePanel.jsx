@@ -6,6 +6,7 @@ import {
   setMqttPlain, setMqttTls, setMqttUser, setNanoCa, setRedisPassword, valueOf,
 } from '../../shared/manage.js';
 import { isUp, statusOf } from '../../shared/runtime.js';
+import NanoTables from './NanoTables.jsx';
 import { api } from '../api.js';
 import { useStore } from '../store.js';
 import { bytes, copyText, download, since } from '../format.js';
@@ -885,6 +886,7 @@ export default function ManagePanel({ svc, container }) {
       {svc.kind === 'redis' ? <RedisAdmin svc={svc} container={container} running={running} /> : null}
       {svc.kind === 'mqtt' ? <MqttAdmin svc={svc} /> : null}
       {svc.kind === 'nanomdm' ? <NanoStorage svc={svc} /> : null}
+      {svc.kind === 'nanomdm' ? <NanoTables svc={svc} /> : null}
       {svc.kind === 'nanomdm' ? <NanoCa svc={svc} /> : null}
       {ADMIN_LOGINS[svc.kind] && svc.kind !== 'redis' ? <Login svc={svc} deployed={Boolean(container)} /> : null}
       {sql && running ? <SqlAdmin svc={svc} container={container} onLogin={(c) => setCreated((list) => [...list.filter((x) => x.user !== c.user), c])} /> : null}

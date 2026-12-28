@@ -63,9 +63,11 @@ test('the simulators find NanoMDM, its key and each other', () => {
   byId(stack, 'nanomdm').command += ' -cert-header X-Cert';
   byId(stack, 'nanomdm').env.find((e) => e.key === 'NANOMDM_API_KEY').value = 'k3y';
   const { services } = buildCompose(stack, LOCAL).composed;
-  assert.deepEqual(services['apple-server'].environment, { NANOMDM_URL: 'http://nanomdm:9000', NANOMDM_API_KEY: 'k3y' });
-  assert.deepEqual(services.iphone.environment, { APNS_URL: 'http://apple-server:8080', MDM_URL: 'http://nanomdm:9000/mdm', MDM_CERT_HEADER: 'X-Cert' });
-  assert.deepEqual(services.samsung.environment, { GOOGLE_URL: 'http://google-server:8080' });
+  const ports = { LOCAL_PORTS: services.iphone.environment.LOCAL_PORTS };
+  assert.match(ports.LOCAL_PORTS, /(^|,)3001=api-2:3000(,|$)/);
+  assert.deepEqual(services['apple-server'].environment, { ...ports, NANOMDM_URL: 'http://nanomdm:9000', NANOMDM_API_KEY: 'k3y' });
+  assert.deepEqual(services.iphone.environment, { ...ports, APNS_URL: 'http://apple-server:8080', MDM_URL: 'http://nanomdm:9000/mdm', MDM_CERT_HEADER: 'X-Cert' });
+  assert.deepEqual(services.samsung.environment, { ...ports, GOOGLE_URL: 'http://google-server:8080' });
 });
 
 test('an address the user set is kept', () => {
@@ -251,4 +253,19 @@ test('a signed message carries the whole chain, the signer first', () => {
   const { certs, content } = openMessage(signMessage({ content: Buffer.from('info'), cert: cert + ca.cert, key }));
   assert.deepEqual(certs.map((c) => new crypto.X509Certificate(c).subject.split('\n')[0]), ['CN=phone', 'CN=Quay simulator CA (testing only)']);
   assert.equal(content.toString(), 'info');
+});
+
+test('Quay finds the database NanoMDM uses, and can give it one of its own', async () => {
+  const { nanoDatabase, setNanoDatabase } = await import('../shared/manage.js');
+  const stack = starterStack();
+  const nano = byId(stack, 'nanomdm');
+  assert.deepEqual(nanoDatabase(stack, nano), { service: 'postgres', database: 'app', user: 'app', key: 'MDM_STORAGE_DSN' });
+  assert.ok(setNanoDatabase(stack, 'nanomdm', 'nanomdm'));
+  assert.equal(nanoDatabase(stack, nano).database, 'nanomdm');
+  assert.match(nano.env.find((e) => e.key === 'MDM_STORAGE_DSN').value, /\/nanomdm\?sslmode=disable$/);
+  nano.command = nano.command.replace('${{MDM_STORAGE_DSN}}', 'postgres://u:p@postgres:5432/x');
+  assert.deepEqual(nanoDatabase(stack, nano), { service: 'postgres', database: 'x', user: 'u', key: '' });
+  assert.equal(setNanoDatabase(stack, 'nanomdm', 'y'), false);
+  nano.command = '-storage filekv -dsn /db';
+  assert.equal(nanoDatabase(stack, nano), null);
 });

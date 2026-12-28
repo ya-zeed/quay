@@ -322,7 +322,7 @@ async function giveNanoMdm(base, apiKey) {
     try {
       const answer = await call(`${base}/v1/pushcert`, { method: 'PUT', headers: { authorization: `Basic ${Buffer.from(`nanomdm:${apiKey}`).toString('base64')}` }, body: pushCert + keyPem(pushKey) });
       if (answer.status === 200) { sim.say('Gave NanoMDM a push certificate for the simulator', { ok: true, detail: TOPIC }); return; }
-      sim.say('NanoMDM did not take the simulator’s push certificate', { ok: false, detail: answer.status === 401 ? 'the API key is wrong' : `it answered ${answer.status} ${answer.body.toString().slice(0, 200)}` });
+      sim.say('NanoMDM did not take the simulator’s push certificate', { ok: false, detail: answer.status === 401 ? 'the API key is wrong' : /relation .* does not exist/.test(answer.body) ? 'its database has no tables yet. Press “Create the tables” in the Simulator tab, or under Manage of NanoMDM' : `it answered ${answer.status} ${answer.body.toString().slice(0, 200)}` });
     } catch (err) {
       sim.say('Waiting for NanoMDM', { detail: err.message });
     }

@@ -473,3 +473,34 @@ export function fixNanoStorage(stack, id) {
   }
   return renamed;
 }
+
+/**
+ * The PostgreSQL database NanoMDM keeps its data in, when it is a service on this canvas:
+ * { service, database, user, key }. `key` is NanoMDM's variable that holds the address, or ''
+ * when it is written in the start command. Null for other storage and for outside servers.
+ */
+export function nanoDatabase(stack, svc) {
+  if (svc?.kind !== 'nanomdm') return null;
+  const command = svc.command || '';
+  const pick = (re, key) => re.exec(command)?.[1] || (svc.env.some((e) => e.key === key) ? `\${{${key}}}` : '');
+  if (expand(stack, svc, pick(/(?:^|\s)-{1,2}storage[= ]+["']?([^\s"']+)/, 'NANOMDM_STORAGE')) !== 'pgsql') return null;
+  const raw = pick(/(?:^|\s)-{1,2}(?:storage-)?dsn[= ]+["']?((?:\$\{\{[^}]*\}\}|[^\s"'])+)/, 'NANOMDM_STORAGE_DSN');
+  let url;
+  try {
+    url = new URL(expand(stack, svc, raw));
+  } catch { return null; }
+  const service = stack.services.find((s) => s.kind === 'postgres' && (s.id === url.hostname || s.containerName === url.hostname));
+  if (!service) return null;
+  const user = decodeURIComponent(url.username);
+  return { service: service.id, database: decodeURIComponent(url.pathname.slice(1)) || user, user, key: /^\$\{\{\s*([A-Za-z0-9_]+)\s*\}\}$/.exec(raw)?.[1] || '' };
+}
+
+/** Points NanoMDM's address at another database on the same server. Returns false when it cannot. */
+export function setNanoDatabase(stack, id, database) {
+  const svc = stack.services.find((s) => s.id === id);
+  const entry = svc?.env.find((e) => e.key === nanoDatabase(stack, svc)?.key);
+  const m = /^(\w+:\/\/[^?]*\/)([^/?]*)(\?.*)?$/.exec(entry?.value || '');
+  if (!m) return false;
+  entry.value = `${m[1]}${database}${m[3] || ''}`;
+  return true;
+}

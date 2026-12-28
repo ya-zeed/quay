@@ -133,6 +133,12 @@ export function listen(sim, handler) {
   server.listen(HTTP_PORT, () => console.log(`${sim.kind} simulator is ready on port ${HTTP_PORT}`));
 }
 
+// The ports the canvas publishes on this machine, as "3000=api:3000,…". Settings often name this
+// machine's own address, which may lead nowhere from inside a container.
+const LOCAL_PORTS = new Map((process.env.LOCAL_PORTS || '').split(',').filter(Boolean).map((p) => p.split('=')));
+const THIS_MACHINE = /^(localhost$|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]$|host\.docker\.internal$)/;
+const moved = new Map(); // address that did not answer -> the service that does
+
 const CERT_ERROR = /CERT|SELF_SIGNED|UNABLE_TO|ERR_TLS|ALTNAME/;
 
 /**
@@ -147,6 +153,7 @@ export async function call(url, { method = 'GET', headers = {}, body, identity, 
     throw new Error(`"${url}" is not a web address.`);
   }
   if (!/^https?:$/.test(target.protocol)) throw new Error(`"${url}" does not start with http:// or https://.`);
+  if (moved.has(target.host)) target.host = moved.get(target.host);
   const secure = target.protocol === 'https:';
   const options = { method, headers: { ...headers, ...(body ? { 'content-length': Buffer.byteLength(body) } : {}) }, timeout, agent: false };
   if (secure) {
@@ -171,7 +178,14 @@ export async function call(url, { method = 'GET', headers = {}, body, identity, 
     if (secure && !insecure && CERT_ERROR.test(err.code || '')) {
       return { ...(await call(url, { method, headers, body, identity, trust, timeout, hops, insecure: true })), untrusted: err.message };
     }
-    if (err.code === 'ECONNREFUSED') throw new Error(`Nothing is listening at ${target.host}.`);
+    const port = target.port || (secure ? '443' : '80');
+    const local = THIS_MACHINE.test(target.hostname);
+    if (local && LOCAL_PORTS.has(port) && (['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT', 'ENOTFOUND'].includes(err.code) || /did not answer within/.test(err.message))) {
+      moved.set(target.host, LOCAL_PORTS.get(port));
+      console.log(`${target.host} does not answer from here. Port ${port} of this machine is ${LOCAL_PORTS.get(port)}, so that is used.`);
+      return call(target.href, { method, headers, body, identity, trust, timeout, hops, insecure });
+    }
+    if (err.code === 'ECONNREFUSED') throw new Error(`Nothing is listening at ${target.host}.${local && process.env.LOCAL_PORTS !== undefined ? ` No service on the canvas publishes port ${port}.` : ''}`);
     if (err.code === 'ENOTFOUND' || err.code === 'EAI_AGAIN') throw new Error(`There is no server called ${target.hostname} on this network.`);
     throw err;
   }

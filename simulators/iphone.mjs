@@ -135,7 +135,14 @@ async function put(url, type, message) {
   if (answer.untrusted) sim.say('A real iPhone would refuse this server’s certificate', { ok: false, detail: answer.untrusted });
   return answer;
 }
-const checkIn = (message) => put(m.enrolment.checkInUrl, 'application/x-apple-aspen-mdm-checkin', { ...message, UDID: device.udid });
+const checkIn = async (message) => {
+  try {
+    return await send(message);
+  } catch (err) {
+    throw new Error(`The phone could not reach the MDM server at ${m.enrolment.checkInUrl}, ${MDM_URL ? 'the NanoMDM it is linked to' : 'the address in the enrolment profile (ServerURL or CheckInURL)'}. ${err.message}`);
+  }
+};
+const send = (message) => put(m.enrolment.checkInUrl, 'application/x-apple-aspen-mdm-checkin', { ...message, UDID: device.udid });
 
 let exchanged = 0;
 function answered(what, answer) {
@@ -146,7 +153,7 @@ function answered(what, answer) {
   }
   const e = m.enrolment;
   const why = snippet(answer.body);
-  const hint = answer.status === 400 || answer.status === 401 || answer.status === 403
+  const hint = /relation .* does not exist/.test(why) ? ' NanoMDM’s database has no tables yet: press “Create the tables” in this tab.' : answer.status === 500 ? ' Its log says why. With NanoMDM the usual cause is a database without tables.' : answer.status === 400 || answer.status === 401 || answer.status === 403
     ? e?.identity?.issued ? ' The server does not accept the certificate the phone got by attesting. NanoMDM’s CA file must hold the certificates of that step-ca.' : e?.identity?.own ? ' The server must trust the simulator’s certificate: link the phone to NanoMDM in Quay and deploy NanoMDM again.' : !e?.signMessage && !CERT_HEADER && /^http:/.test(e?.serverUrl || '') ? ' The profile does not turn on SignMessage, so the phone’s certificate never reaches the server.' : ' The server did not accept the phone’s certificate.'
     : '';
   sim.check('answers', 'bad', `The server answered ${answer.status} to ${what}.${why ? ` It said: ${why}.` : ''}${hint}`);
@@ -178,7 +185,12 @@ async function findProfile(id) {
   // iOS adds this to the first request for a web enrolment address.
   const webHeaders = () => ({ 'x-apple-aspen-deviceinfo': machineInfo(signer).toString('base64'), ...(id && ENROLL_CERT_HEADER ? { [ENROLL_CERT_HEADER.toLowerCase()]: encodeURIComponent(id.cert) } : {}) });
   const fetchFrom = async (url, options, what) => {
-    const answer = await call(url, options);
+    let answer;
+    try {
+      answer = await call(url, options);
+    } catch (err) {
+      throw new Error(`The phone could not open ${what}, ${url}. ${err.message}`);
+    }
     if (answer.status !== 200) throw new Error(`${url} answered ${answer.status} instead of an enrolment profile. ${snippet(answer.body)}`.trim());
     if (answer.untrusted) sim.say('A real iPhone would refuse this server’s certificate', { ok: false, detail: answer.untrusted });
     return { profile: readProfile(answer.body), what };

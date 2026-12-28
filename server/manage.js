@@ -4,6 +4,7 @@
 // pasted into a shell command.
 import { PassThrough } from 'node:stream';
 import { STEP_PROVISIONER, simulatorCa } from '../shared/simulators.js';
+import fs from 'node:fs';
 import { getDocker } from './docker.js';
 
 class Refused extends Error {
@@ -83,6 +84,19 @@ async function psql(container, env, statements, database = 'template1') {
   return result.stdout;
 }
 
+const NANO_SCHEMA = fs.readFileSync(new URL('./nanomdm-schema.sql', import.meta.url), 'utf8');
+const NANO_TABLES = [...NANO_SCHEMA.matchAll(/^CREATE TABLE (\w+)/gm)].map((m) => m[1]);
+
+/** Whether a database holds NanoMDM's tables: 'ready', 'empty', or 'taken' when other tables have those names. */
+async function nanoState(container, env, database) {
+  pgName(database, 'The database name');
+  const known = (await psql(container, env, [`SELECT datname FROM pg_database WHERE datname = ${pgText(database, 'The database name')}`])).trim();
+  if (!known) return { state: 'missing', taken: [] };
+  const out = await psql(container, env, [`SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename IN (${NANO_TABLES.map((t) => `'${t}'`).join(', ')})`], database);
+  const have = out.split('\n').filter(Boolean);
+  return { state: have.length === NANO_TABLES.length ? 'ready' : have.length ? 'taken' : 'empty', taken: have };
+}
+
 const postgres = {
   async info(container) {
     const env = await containerEnv(container);
@@ -104,6 +118,20 @@ const postgres = {
   },
   async act(container, { action, name, owner, password, database, user }) {
     const env = await containerEnv(container);
+    if (action === 'nanoState') return nanoState(container, env, database);
+    if (action === 'nanoTables') {
+      const who = pgName(user, 'The user name');
+      let now = await nanoState(container, env, database);
+      if (now.state === 'missing') {
+        await postgres.act(container, { action: 'createDatabase', name: database, owner: user });
+        now = { state: 'empty' };
+      }
+      if (now.state === 'ready') return `${database} has NanoMDM’s tables already.`;
+      if (now.state === 'taken') throw refuse(`${database} already has other tables called ${now.taken.join(', ')}. NanoMDM needs a database of its own.`);
+      // The whole file runs as one step, so a failure leaves nothing behind. NanoMDM's user owns the tables.
+      await psql(container, env, [`GRANT ALL ON SCHEMA public TO ${who}`, `SET ROLE ${who}`, NANO_SCHEMA], database);
+      return `Created NanoMDM’s tables in ${database}.`;
+    }
     if (action === 'createDatabase') {
       await psql(container, env, [`CREATE DATABASE ${pgName(name, 'The database name')}${owner ? ` OWNER ${pgName(owner, 'The owner')}` : ''}`]);
       return `Created database ${name}.`;

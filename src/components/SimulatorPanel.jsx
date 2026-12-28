@@ -6,6 +6,7 @@ import { SIM_HOSTS, SIM_SETTINGS, addressesFor, simulatorClients, withSimulators
 import { api } from '../api.js';
 import { useStore } from '../store.js';
 import { clockTime, copyText, since } from '../format.js';
+import NanoTables from './NanoTables.jsx';
 
 const ABOUT = {
   'apple-server': 'Stands in for Apple’s push service, and for Apple Business Manager: device assignment (DEP) and Apps and Books (VPP). It checks what your server sends and answers in Apple’s format.',
@@ -282,6 +283,7 @@ export default function SimulatorPanel({ svc, container }) {
 
       {missing ? <p className="finding finding-info">{missing}</p> : null}
       {nano && !near.some((s) => s.kind === 'step-ca') ? <Trust nano={nano} /> : null}
+      {near.filter((s) => s.kind === 'nanomdm').map((s) => <NanoTables key={s.id} svc={s} />)}
       {issues.map((i, n) => <p key={n} className={`finding finding-${i.level}`}><strong>{i.service}</strong>: {i.message}</p>)}
       {connected && stale.length ? (
         <div className="finding finding-warn sim-trust">
