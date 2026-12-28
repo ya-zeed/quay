@@ -295,3 +295,13 @@ test('a redirect says where it led, without the query', async () => {
   await assert.rejects(call(`${base}/b`), (err) => /sent the phone on to http:\/\/127\.0\.0\.1:1\/login\. Nothing is listening at 127\.0\.0\.1:1/.test(err.message) && !/s3cret/.test(err.message));
   server.close();
 });
+
+test('addresses are shown without tokens, and opened where a browser finds them', async () => {
+  process.env.LOCAL_PORTS = '3399=api:3399,8443=web:443';
+  const { forBrowser, withoutTokens } = await import(`../simulators/common.mjs?${Date.now()}`);
+  delete process.env.LOCAL_PORTS;
+  assert.equal(withoutTokens(`https://api:3399/login/${'eyJ'.repeat(30)}/step?x=1`), 'https://api:3399/login/…/step');
+  assert.equal(forBrowser('https://api:3399/login/abc?x=1'), 'https://localhost:3399/login/abc?x=1');
+  assert.equal(forBrowser('https://web/a'), 'https://localhost:8443/a');
+  assert.equal(forBrowser('https://172.30.47.133:3333/a'), 'https://172.30.47.133:3333/a');
+});

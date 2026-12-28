@@ -826,3 +826,6 @@ button.chip { background: transparent; font-size: inherit; }
 
 .nano-standing { display: flex; align-items: baseline; gap: 10px; }
 .nano-standing .lamp { width: 7px; height: 7px; }
+
+.sim-steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; color: var(--ink-2); }
+.sim-steps p { margin-bottom: 7px; }

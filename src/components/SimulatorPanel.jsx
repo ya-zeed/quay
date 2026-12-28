@@ -218,6 +218,66 @@ function Attest({ svc, stack }) {
   );
 }
 
+/** A server that shows a sign-in page before it gives the profile: the person does that part. */
+function SignIn({ containerId, onDone }) {
+  const notify = useStore((s) => s.notify);
+  const [busy, setBusy] = useState(false);
+  const act = async (action, content) => {
+    setBusy(true);
+    try {
+      return (await api.manage(containerId, 'simulator', { action, content })).message;
+    } catch (err) {
+      return { problem: err.message };
+    } finally {
+      setBusy(false);
+    }
+  };
+  const open = async () => {
+    // Opened before the wait, or the browser takes it for a pop-up.
+    const tab = window.open('about:blank', '_blank');
+    const { url, problem } = await act('signin');
+    if (!url || !/^https?:/.test(url)) {
+      tab?.close();
+      notify(problem || 'The phone got no sign-in page.', 'bad');
+      await onDone();
+      return;
+    }
+    const target = new URL(url);
+    if (target.hostname === 'localhost') target.hostname = window.location.hostname;
+    if (tab) {
+      tab.opener = null;
+      tab.location.replace(target.href);
+    } else notify('The browser blocked the new tab. Allow pop-ups for Quay, then try again.', 'bad');
+  };
+  const take = async (file) => {
+    if (!file) return;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let text = '';
+    for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    const { text: said, problem } = await act('profile', btoa(text));
+    notify(problem || said, problem ? 'bad' : 'ok');
+    await onDone();
+  };
+  return (
+    <section>
+      <h3>Sign in for the phone</h3>
+      <ol className="sim-steps">
+        <li>
+          <p>Open the page the phone was sent to, and sign in. The address holds a token that may last only a few minutes.</p>
+          <button type="button" className="btn btn-small btn-primary" disabled={busy} onClick={open}>Open the sign-in page</button>
+        </li>
+        <li>
+          <p>Your browser downloads the enrolment profile (.mobileconfig) at the end. Give that file to the phone.</p>
+          <label className={`btn btn-small${busy ? ' is-disabled' : ''}`}>
+            Choose the profile
+            <input type="file" className="sr-only" disabled={busy} onChange={(e) => { take(e.target.files[0]); e.target.value = ''; }} />
+          </label>
+        </li>
+      </ol>
+    </section>
+  );
+}
+
 export default function SimulatorPanel({ svc, container }) {
   const stack = useStore((s) => s.stack);
   const matched = useStore((s) => s.matched);
@@ -308,6 +368,7 @@ export default function SimulatorPanel({ svc, container }) {
               </li>
             ))}
           </ul>
+          {state.asks === 'signin' ? <SignIn containerId={containerId} onDone={read} /> : null}
           <div className="btn-row">
             {BUTTONS[svc.kind].map(([action, label]) => <button key={action} type="button" className="btn btn-small" disabled={Boolean(busy)} onClick={() => act(action)}>{busy === action ? 'Working…' : label}</button>)}
           </div>

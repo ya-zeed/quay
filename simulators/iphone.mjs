@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { encryptFor, decryptWith, keyPem, makeCertificate, makeRequest, newKey, octet, openMessage, pem, printable, signMessage } from './der.mjs';
 import { parsePlist, toPlist } from './plist.mjs';
 import { attest } from './acme.mjs';
-import { ca, call, createSim, forDisplay, listen, now, sleep, subscribe } from './common.mjs';
+import { ca, call, createSim, forBrowser, forDisplay, listen, now, sleep, subscribe, withoutTokens } from './common.mjs';
 
 const env = (key) => (process.env[key] || '').trim();
 const APNS = env('APNS_URL').replace(/\/+$/, '');
@@ -183,7 +183,6 @@ function describeAnswer({ body, headers = {} }, err) {
   const type = String(headers['content-type'] || '').split(';')[0] || 'no content type';
   const text = body.toString('utf8').trim();
   if (!text) return 'The answer is empty.';
-  if (/^<(!doctype html|html)/i.test(text)) return 'It is a web page. A person signs in on such a page; the simulated phone cannot. Give it the address that returns the profile itself.';
   if (/^[[{"]/.test(text)) {
     try {
       const data = JSON.parse(text);
@@ -198,6 +197,7 @@ function describeAnswer({ body, headers = {} }, err) {
 
 /** Where the enrolment profile comes from: an address, Apple's device assignment, or the linked server. */
 async function findProfile(id) {
+  if (given) return given;
   const signer = id || ownIdentity();
   showRoot(id);
   // iOS adds this to the first request for a web enrolment address.
@@ -211,6 +211,7 @@ async function findProfile(id) {
     }
     if (answer.status !== 200) throw new Error(`${url} answered ${answer.status} instead of an enrolment profile. ${snippet(answer.body)}`.trim());
     if (answer.untrusted) sim.say('A real iPhone would refuse this server’s certificate', { ok: false, detail: answer.untrusted });
+    if (/^\s*<(!doctype html|html)/i.test(answer.body.toString('utf8', 0, 300))) throw Object.assign(new Error('Your server wants a person to sign in first.'), { page: answer.url });
     try {
       return { profile: readProfile(answer.body), what };
     } catch (err) {
@@ -221,7 +222,7 @@ async function findProfile(id) {
     try {
       return await fetchFrom(ENROLL_URL, { identity: id, headers: webHeaders() }, 'the enrolment address');
     } catch (err) {
-      if (!/ answered 40[13] /.test(err.message)) throw err;
+      if (err.page || !/ answered 40[13] /.test(err.message)) throw err;
       throw new Error(`${err.message} ${id ? `The phone showed the certificate it got by attesting${ENROLL_CERT_HEADER ? ` (also in ${ENROLL_CERT_HEADER})` : ''}, and signed x-apple-aspen-deviceinfo with it. A real iPhone signs that header with a certificate that leads to the Apple Root CA, so for the test your server also has to trust the root under “Details for your server”.` : 'If your server wants a certificate from step-ca first, let the phone attest: see “Attest with step-ca” in its tab.'}`);
     }
   }
@@ -245,6 +246,7 @@ async function findProfile(id) {
 // A certificate from SCEP that was not used yet, because enrolling failed after it. The next
 // try uses it: many SCEP servers refuse to give the same name a second one.
 let unused = null;
+let given = null; // the profile a person got by signing in, and handed to the phone
 let proof = null; // the same for the certificate the phone attested for
 
 async function enrol() {
@@ -306,6 +308,7 @@ async function enrol() {
   e.done = true;
   unused = null;
   proof = null;
+  given = null;
   e.at = now();
   sim.save();
   facts();
@@ -558,11 +561,40 @@ sim.actions.checkin = async () => {
   const n = await talk();
   return n ? `The phone asked the server and carried out ${n} command${n === 1 ? '' : 's'}.` : 'The phone asked the server. There were no commands waiting.';
 };
+/** A fresh address of the sign-in page: the token in it often lasts only minutes. */
+sim.actions.signin = async () => {
+  try {
+    await findProfile(ACME_URL ? proof || (proof = await attested()) : null);
+  } catch (err) {
+    if (err.page) return { url: forBrowser(err.page) };
+    return { problem: err.message };
+  }
+  sim.asks = '';
+  wake();
+  return { problem: 'Your server gave the profile without asking anyone to sign in. The phone is enrolling now.' };
+};
+sim.actions.profile = async (body) => {
+  let profile;
+  try {
+    profile = readProfile(Buffer.from(body, 'base64'));
+    if (!profile.PayloadContent.some((p) => p.PayloadType === 'com.apple.mdm')) throw new Error('It has no MDM part (com.apple.mdm).');
+  } catch (err) {
+    return { problem: `This file is not an enrolment profile. ${err.message}` };
+  }
+  given = { profile, what: 'the profile from the sign-in page' };
+  sim.asks = '';
+  if (m.enrolment) m.enrolment.done = false;
+  sim.say('Took the profile from the sign-in page', { ok: true });
+  wake();
+  return { text: 'The phone took the profile and is enrolling.' };
+};
 sim.actions.enrol = async () => {
   if (busy) await busy;
   if (m.enrolment) m.enrolment.done = false;
   unused = null;
   proof = null;
+  given = null;
+  sim.asks = '';
   wake();
   return 'The phone is enrolling again.';
 };
@@ -570,6 +602,8 @@ sim.actions.erase = async () => {
   if (busy) await busy;
   erase();
   proof = null;
+  given = null;
+  sim.asks = '';
   wake();
   return 'Erased the phone. It enrols again as if it were new.';
 };
@@ -588,12 +622,19 @@ for (let wait = 3000; ;) {
     m.enrolment.done = false;
     sim.say('The phone’s certificate ran out, so it enrols again');
   }
-  if (!m.enrolment?.done) {
+  if (!m.enrolment?.done && !sim.asks) {
     try {
       const done = await enrol();
       pause = done ? 0 : 5000;
       wait = 3000;
     } catch (err) {
+      if (err.page) {
+        // Every try would only make another token, so the phone waits for the person.
+        sim.asks = 'signin';
+        sim.check('enrolled', 'wait', 'Your server accepted the phone, and wants a person to sign in before it gives the profile. Use “Sign in for the phone” below.');
+        sim.say('Your server wants a person to sign in', { detail: withoutTokens(err.page) });
+        continue;
+      }
       sim.check('enrolled', 'bad', err.message);
       sim.say('Could not enrol', { ok: false, detail: err.message });
       pause = wait;

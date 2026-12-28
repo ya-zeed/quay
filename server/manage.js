@@ -347,7 +347,7 @@ const stepCa = {
 // The simulated Apple and Google servers and phones. Each answers on a port inside its own
 // container, so nothing has to be published to read it.
 const SIM = 'http://127.0.0.1:8080/_sim';
-const SIM_ACTIONS = new Set(['checkin', 'enrol', 'erase', 'clear']);
+const SIM_ACTIONS = new Set(['checkin', 'enrol', 'erase', 'clear', 'signin', 'profile']);
 const simulator = {
   async info(container) {
     await containerEnv(container);
@@ -359,10 +359,12 @@ const simulator = {
       throw refuse('This container is not a simulator Quay knows. Deploy it again.');
     }
   },
-  async act(container, { action }) {
+  async act(container, { action, content = '' }) {
     if (!SIM_ACTIONS.has(action)) throw refuse('Unknown action.');
+    // It travels as one argument of a command, which Linux limits to 128 KB.
+    if (typeof content !== 'string' || !/^[A-Za-z0-9+/=]*$/.test(content) || content.length > 120000) throw refuse('The file is too large for an enrolment profile.');
     await containerEnv(container);
-    const out = await run(container, { cmd: ['wget', '-qO-', '--post-data=', `${SIM}/do/${action}`], timeout: 30000 });
+    const out = await run(container, { cmd: ['wget', '-qO-', `--post-data=${content}`, `${SIM}/do/${action}`], timeout: 30000 });
     if (out.code !== 0) throw refuse('The simulator did not do that. Its logs say why.');
     return JSON.parse(out.stdout).message;
   },

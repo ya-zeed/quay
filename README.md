@@ -302,6 +302,9 @@ Good to know:
 - An address of this machine in your settings, such as `https://192.168.1.20:3333`, leads the
   simulators to the service on the canvas that publishes that port, when nothing answers
   there from inside Docker.
+- **A server that shows a sign-in page before it gives the profile**: the iPhone's tab offers
+  to open that page in your browser. Sign in there, then give the downloaded `.mobileconfig`
+  to the phone.
 - A backend outside Docker can call the simulators directly: Apple's DEP API at
   `http://localhost:8180`, Google at `http://localhost:8181`.
 - Not covered: Pub/Sub over gRPC (the Google simulator can push notifications to an

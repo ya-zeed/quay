@@ -85,7 +85,7 @@ export function createSim(kind, checks) {
     sim.received = id ? sim.received.filter((r) => r.id !== id) : [];
     sim.save();
   };
-  sim.state = () => ({ kind, facts: sim.facts, checks: sim.checks, received: sim.received, log: sim.log });
+  sim.state = () => ({ kind, facts: sim.facts, checks: sim.checks, received: sim.received, log: sim.log, asks: sim.asks || '' });
   return sim;
 }
 
@@ -119,7 +119,7 @@ export function listen(sim, handler) {
         if (!/^(::ffff:)?127\.|^::1$/.test(req.socket.remoteAddress || '')) { sendJson(res, 403, { error: 'Only Quay can press this button.' }); return; }
         const run = Object.hasOwn(sim.actions, action[1]) ? sim.actions[action[1]] : null;
         if (!run) { sendJson(res, 404, { error: 'This simulator has no such button.' }); return; }
-        sendJson(res, 200, { message: await run() });
+        sendJson(res, 200, { message: await run((await readBody(req)).toString('utf8')) });
         return;
       }
       if (handler && (await handler(req, res, url)) !== false) return;
@@ -139,6 +139,20 @@ const LOCAL_PORTS = new Map((process.env.LOCAL_PORTS || '').split(',').filter(Bo
 const THIS_MACHINE = /^(localhost$|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]$|host\.docker\.internal$)/;
 const moved = new Map(); // address that did not answer -> the service that does
 
+/** An address as it may be shown: no query, and no long random part, which is usually a token. */
+export function withoutTokens(url) {
+  const u = new URL(url);
+  return `${u.origin}${u.pathname.split('/').map((part) => (part.length > 40 ? '…' : part)).join('/')}`;
+}
+
+/** The same address for a browser on this machine, which does not know the services by name. */
+export function forBrowser(url) {
+  const u = new URL(url);
+  const inside = `${u.hostname}:${u.port || (u.protocol === 'https:' ? '443' : '80')}`;
+  for (const [port, service] of LOCAL_PORTS) if (service === inside) u.host = `localhost:${port}`;
+  return u.href;
+}
+
 const CERT_ERROR = /CERT|SELF_SIGNED|UNABLE_TO|ERR_TLS|ALTNAME/;
 
 /**
@@ -153,6 +167,7 @@ export async function call(url, { method = 'GET', headers = {}, body, identity, 
     throw new Error(`"${url}" is not a web address.`);
   }
   if (!/^https?:$/.test(target.protocol)) throw new Error(`"${url}" does not start with http:// or https://.`);
+  const asked = target.href;
   if (moved.has(target.host)) target.host = moved.get(target.host);
   const secure = target.protocol === 'https:';
   const options = { method, headers: { ...headers, ...(body ? { 'content-length': Buffer.byteLength(body) } : {}) }, timeout, agent: false };
@@ -172,15 +187,14 @@ export async function call(url, { method = 'GET', headers = {}, body, identity, 
     });
     if ([301, 302, 303, 307, 308].includes(answer.status) && answer.headers.location && hops < 5) {
       const next = new URL(answer.headers.location, target);
-      // Shown without its query, which may carry a token.
-      const to = `${next.origin}${next.pathname}`;
+      const to = withoutTokens(next);
       try {
         return { redirected: to, ...(await call(next.href, { method: answer.status === 303 ? 'GET' : method, headers, body: answer.status === 303 ? undefined : body, identity, trust, timeout, hops: hops + 1, insecure })) };
       } catch (err) {
         throw Object.assign(new Error(`${target.host} answered, and sent the phone on to ${to}. ${err.message}`), { redirected: to });
       }
     }
-    return answer;
+    return { ...answer, url: asked };
   } catch (err) {
     if (secure && !insecure && CERT_ERROR.test(err.code || '')) {
       return { ...(await call(url, { method, headers, body, identity, trust, timeout, hops, insecure: true })), untrusted: err.message };
