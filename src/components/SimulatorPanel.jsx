@@ -283,7 +283,7 @@ export default function SimulatorPanel({ svc, container }) {
 
       {missing ? <p className="finding finding-info">{missing}</p> : null}
       {nano && !near.some((s) => s.kind === 'step-ca') ? <Trust nano={nano} /> : null}
-      {near.filter((s) => s.kind === 'nanomdm').map((s) => <NanoTables key={s.id} svc={s} />)}
+      {near.filter((s) => s.kind === 'nanomdm').map((s) => <NanoTables key={s.id} svc={s} quiet />)}
       {issues.map((i, n) => <p key={n} className={`finding finding-${i.level}`}><strong>{i.service}</strong>: {i.message}</p>)}
       {connected && stale.length ? (
         <div className="finding finding-warn sim-trust">

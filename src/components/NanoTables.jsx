@@ -25,8 +25,22 @@ function ByHand({ why, notify }) {
   );
 }
 
-/** NanoMDM does not make its own tables. Shown while its database has none, or cannot be checked. */
-export default function NanoTables({ svc }) {
+/** One line about the tables when there is nothing to do. */
+function Standing({ ok, children, onLook }) {
+  return (
+    <section>
+      <h3>NanoMDM tables</h3>
+      <p className={`muted nano-standing${ok ? ' tone-ok' : ''}`}>{ok ? <i className="lamp" /> : null}<span>{children}</span></p>
+      {onLook ? <div className="btn-row"><button type="button" className="btn btn-small" onClick={onLook}>Check again</button></div> : null}
+    </section>
+  );
+}
+
+/**
+ * NanoMDM does not make its own tables. This says whether they exist and creates them. With
+ * `quiet` it shows only when something has to be done.
+ */
+export default function NanoTables({ svc, quiet = false }) {
   const stack = useStore((s) => s.stack);
   const editStack = useStore((s) => s.editStack);
   const notify = useStore((s) => s.notify);
@@ -56,10 +70,11 @@ export default function NanoTables({ svc }) {
 
   if (!db) return null;
   if (db.problem) return <ByHand why={db.problem} notify={notify} />;
-  if (!running && !nanoUp) return null; // nothing is deployed yet
+  if (!running && !nanoUp) return quiet ? null : <Standing>Start {db.service} to see whether NanoMDM’s tables exist in the database {database}.</Standing>;
   if (!running) return <ByHand why={`${db.service} is not running`} notify={notify} />;
   if (failed) return <ByHand why={`${db.service} answered “${failed.replace(/\.$/, '')}”`} notify={notify} />;
-  if (!found || found.state === 'ready') return null;
+  if (!found) return quiet ? null : <Standing>Looking for NanoMDM’s tables in {database}…</Standing>;
+  if (found.state === 'ready') return quiet ? null : <Standing ok onLook={look}>All {found.taken.length} tables are in the database {database} on {db.service}.</Standing>;
   const taken = found.state === 'taken';
   const own = `${svc.id}`.replace(/[^A-Za-z0-9_]/g, '_');
   const create = async () => {
