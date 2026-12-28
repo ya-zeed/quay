@@ -84,7 +84,7 @@ async function psql(container, env, statements, database = 'template1') {
   return result.stdout;
 }
 
-const NANO_SCHEMA = fs.readFileSync(new URL('./nanomdm-schema.sql', import.meta.url), 'utf8');
+export const NANO_SCHEMA = fs.readFileSync(new URL('./nanomdm-schema.sql', import.meta.url), 'utf8');
 const NANO_TABLES = [...NANO_SCHEMA.matchAll(/^CREATE TABLE (\w+)/gm)].map((m) => m[1]);
 
 /** Whether a database holds NanoMDM's tables: 'ready', 'empty', or 'taken' when other tables have those names. */

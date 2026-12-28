@@ -56,6 +56,7 @@ export const api = {
   importDocker: () => request('/api/import/docker'),
   images: () => request('/api/images'),
   inspect: (containerId) => request(`/api/containers/${containerId}/inspect`),
+  nanoSchema: () => request('/api/nanomdm-schema'),
   simulators: () => request('/api/simulators'),
   engine: () => request('/api/engine'),
   volumes: () => request('/api/engine/volumes'),

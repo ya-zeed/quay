@@ -474,10 +474,29 @@ export function fixNanoStorage(stack, id) {
   return renamed;
 }
 
+/** Reads a PostgreSQL address, as a URL or as "host=… user=…". Passwords may hold any character. */
+function readDsn(text) {
+  const plain = (v) => { try { return decodeURIComponent(v); } catch { return v; } };
+  const url = /^postgres(?:ql)?:\/\/(?:([^:@/]*)(?::(.*))?@)?(\[[^\]]+\]|[^:/?@]*)(?::(\d+))?(?:\/([^?]*))?(?:\?.*)?$/i.exec(text);
+  if (url) return { user: plain(url[1] || ''), host: url[3], port: url[4] || '5432', database: plain(url[5] || url[1] || '') };
+  const parts = Object.fromEntries([...text.matchAll(/(\w+)\s*=\s*('(?:[^'\\]|\\.)*'|\S+)/g)].map((m) => [m[1], m[2].replace(/^'|'$/g, '')]));
+  return parts.host ? { user: parts.user || '', host: parts.host, port: parts.port || '5432', database: parts.dbname || parts.user || '' } : null;
+}
+
+const THIS_MACHINE = /^(localhost$|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|host\.docker\.internal$)/;
+
+/** The service on the canvas a host name and port lead to: by its names, or by the port it publishes. */
+function serviceAt(stack, host, port) {
+  const names = (s) => [s.id, s.containerName, s.extra?.hostname, ...Object.values(s.extra?.networks && !Array.isArray(s.extra.networks) ? s.extra.networks : {}).flatMap((n) => n?.aliases || [])];
+  return stack.services.find((s) => names(s).includes(host))
+    || (THIS_MACHINE.test(host) ? stack.services.find((s) => (s.ports || []).some((p) => String(p.host) === port && p.access !== 'internal')) : undefined);
+}
+
 /**
- * The PostgreSQL database NanoMDM keeps its data in, when it is a service on this canvas:
- * { service, database, user, key }. `key` is NanoMDM's variable that holds the address, or ''
- * when it is written in the start command. Null for other storage and for outside servers.
+ * The PostgreSQL database NanoMDM keeps its data in: { service, database, user, key }. `key` is
+ * NanoMDM's variable that holds the address, or '' when it is written in the start command.
+ * When it is not a PostgreSQL service on this canvas, `service` is '' and `problem` says why.
+ * Null when NanoMDM uses other storage.
  */
 export function nanoDatabase(stack, svc) {
   if (svc?.kind !== 'nanomdm') return null;
@@ -485,14 +504,18 @@ export function nanoDatabase(stack, svc) {
   const pick = (re, key) => re.exec(command)?.[1] || (svc.env.some((e) => e.key === key) ? `\${{${key}}}` : '');
   if (expand(stack, svc, pick(/(?:^|\s)-{1,2}storage[= ]+["']?([^\s"']+)/, 'NANOMDM_STORAGE')) !== 'pgsql') return null;
   const raw = pick(/(?:^|\s)-{1,2}(?:storage-)?dsn[= ]+["']?((?:\$\{\{[^}]*\}\}|[^\s"'])+)/, 'NANOMDM_STORAGE_DSN');
-  let url;
-  try {
-    url = new URL(expand(stack, svc, raw));
-  } catch { return null; }
-  const service = stack.services.find((s) => s.kind === 'postgres' && (s.id === url.hostname || s.containerName === url.hostname));
-  if (!service) return null;
-  const user = decodeURIComponent(url.username);
-  return { service: service.id, database: decodeURIComponent(url.pathname.slice(1)) || user, user, key: /^\$\{\{\s*([A-Za-z0-9_]+)\s*\}\}$/.exec(raw)?.[1] || '' };
+  const key = /^\$\{\{\s*([A-Za-z0-9_]+)\s*\}\}$/.exec(raw)?.[1] || '';
+  const where = key || 'the start command';
+  const none = (problem) => ({ service: '', database: '', user: '', key, problem });
+  const text = expand(stack, svc, raw).trim();
+  if (!text) return none(`${where} holds no database address`);
+  if (text.includes('${')) return none(`${where} refers to ${/\$\{\{?[^}]*\}?\}/.exec(text)?.[0] || 'a variable'}, which does not exist`);
+  const at = readDsn(text);
+  if (!at) return none(`the address in ${where} is not one Quay can read`);
+  const service = serviceAt(stack, at.host, at.port);
+  if (!service) return none(`${where} leads to ${at.host}:${at.port}, which is not a service on this canvas`);
+  if (service.kind !== 'postgres') return none(`${where} leads to ${service.id}, which Quay does not know as PostgreSQL`);
+  return { service: service.id, database: at.database, user: at.user, key };
 }
 
 /** Points NanoMDM's address at another database on the same server. Returns false when it cannot. */

@@ -266,6 +266,15 @@ test('Quay finds the database NanoMDM uses, and can give it one of its own', asy
   nano.command = nano.command.replace('${{MDM_STORAGE_DSN}}', 'postgres://u:p@postgres:5432/x');
   assert.deepEqual(nanoDatabase(stack, nano), { service: 'postgres', database: 'x', user: 'u', key: '' });
   assert.equal(setNanoDatabase(stack, 'nanomdm', 'y'), false);
+  // Addresses people really write: this machine's own, odd passwords, the key=value form.
+  const at = (dsn) => { nano.command = '-storage pgsql -storage-dsn ${{D}}'; nano.env = [{ key: 'D', value: dsn, secret: true }]; return nanoDatabase(stack, nano); };
+  assert.equal(at('postgres://app:p@ss/w#rd?x@postgres:5432/mdm?sslmode=disable').database, 'mdm');
+  assert.equal(at('postgresql://app:x@172.30.47.133:5432/mdm').service, 'postgres');
+  assert.deepEqual(at("host=postgres port=5432 user=nm password='a b' dbname=mdm sslmode=disable"), { service: 'postgres', database: 'mdm', user: 'nm', key: 'D' });
+  assert.match(at('postgres://app:x@db.example.com/mdm').problem, /D leads to db\.example\.com:5432, which is not a service/);
+  assert.match(at('postgres://app:x@redis:6379/mdm').problem, /leads to redis/);
+  assert.match(at('postgres://${{postgres.NOPE}}:x@postgres/mdm').problem, /NOPE/);
+  assert.ok(!at('postgres://app:hunter2@elsewhere/mdm').problem.includes('hunter2'));
   nano.command = '-storage filekv -dsn /db';
   assert.equal(nanoDatabase(stack, nano), null);
 });

@@ -27,7 +27,7 @@ import {
   removeContainer,
   listImages,
 } from './docker.js';
-import { manageAct, manageInfo } from './manage.js';
+import { NANO_SCHEMA, manageAct, manageInfo } from './manage.js';
 import { describeCertificate, selfSignedCertificate } from './tls.js';
 import { metricsFor, startMetrics } from './metrics.js';
 import { runProbe } from './probes.js';
@@ -259,6 +259,11 @@ app.get('/api/checks', wrap(async (req, res) => {
 
 app.get('/api/containers/:id/metrics', (req, res) => {
   res.json({ points: metricsFor(req.params.id) });
+});
+
+// For a NanoMDM database Quay cannot reach itself.
+app.get('/api/nanomdm-schema', (_req, res) => {
+  res.json({ sql: NANO_SCHEMA });
 });
 
 // What the page needs to write the same local file the server deploys.
