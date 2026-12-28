@@ -283,11 +283,17 @@ const COMMANDS = {
     latest();
     return {};
   },
-  InstallApplication(c) {
-    const id = c.Identifier || (c.iTunesStoreID ? `app-store-${c.iTunesStoreID}` : c.ManifestURL ? new URL(c.ManifestURL).pathname.split('/').pop() : '');
+  async InstallApplication(c) {
+    let app = null;
+    if (c.iTunesStoreID && APNS) {
+      app = JSON.parse((await call(`${APNS}/_sim/licence?${new URLSearchParams({ app: c.iTunesStoreID, serial: device.serial })}`)).body);
+      // PurchaseMethod 1 means the licence was given to the device, not to the person using it.
+      if (c.Options?.PurchaseMethod === 1 && !app.licensed) return failed(12064, 'MCMDMErrorDomain', `This phone has no licence for “${app.name}” (${app.id}). Give one to ${device.serial} through Apps and Books first.`);
+    }
+    const id = c.Identifier || app?.bundleId || (c.iTunesStoreID ? `app-store-${c.iTunesStoreID}` : c.ManifestURL ? new URL(c.ManifestURL).pathname.split('/').pop() : '');
     if (!id) return failed(12024, 'MCMDMErrorDomain', 'The command names no app.');
-    m.apps[id] = { Identifier: id, Name: id };
-    sim.receive({ id: `app:${id}`, name: id, type: 'App', settings: forDisplay({ ...(c.Configuration || {}), ...(c.ManifestURL ? { ManifestURL: c.ManifestURL } : {}) }) });
+    m.apps[id] = { Identifier: id, Name: app?.name || id };
+    sim.receive({ id: `app:${id}`, name: app?.name || id, type: 'App', settings: forDisplay({ ...(c.Configuration || {}), ...(c.ManifestURL ? { ManifestURL: c.ManifestURL } : {}) }) });
     latest();
     return { Identifier: id, State: 'Managed' };
   },
@@ -375,7 +381,7 @@ async function fetchCommands() {
       result = failed(12021, 'MCMDMErrorDomain', `“${type}” is not a command this simulator knows.`);
     } else {
       try {
-        result = COMMANDS[type](Command);
+        result = await COMMANDS[type](Command);
       } catch (err) {
         result = failed(12024, 'MCMDMErrorDomain', err.message);
       }

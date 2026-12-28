@@ -212,3 +212,16 @@ test('in the tier view the simulators have a row of their own under the tiers', 
   byId(stack, 'iphone').tier = 'application';
   assert.equal(tierOf(byId(stack, 'iphone')), 'application', 'a tier chosen by hand wins');
 });
+
+test('the addresses in a backend say where they lead during the test', async () => {
+  const { addressesFor } = await import('../shared/simulators.js');
+  const stack = simulated();
+  const api = byId(stack, 'api-1');
+  api.env = Object.entries({
+    IOS_VPP_URL: 'https://vpp.itunes.apple.com/mdm/v2', IOS_ITUNES_URL: 'itunes.apple.com/lookup', IOS_DEP_URL: 'https://mdmenrollment.apple.com', IOS_NANO_URL: 'https://mdm.example.com/v1', IOS_ACME_URL: 'https://step-ca:9000/acme',
+    IOS_ROOT_CERT: './ssl-cert/root.pem', IOS_CERT: 'cert.pem', IOS_ALLOW_EXPIRED: 'true', IOS_INTERMEDIATE: 'dsc', IOS_APPS_TOKEN: 'eyJhbGciOi', FEEDBACK: 'https://feedbackws.icloud.apple.com', DATABASE_URL: 'postgres://a:b@postgres:5432/x', IOS_SELF: 'http://localhost:3000',
+  }).map(([key, value]) => ({ key, value, secret: false }));
+  assert.deepEqual(Object.fromEntries(addressesFor(stack, byId(stack, 'apple-server'), api).map((a) => [a.key, a.where])), {
+    IOS_VPP_URL: 'sim', IOS_ITUNES_URL: 'sim', IOS_DEP_URL: 'sim', IOS_NANO_URL: 'outside', IOS_ACME_URL: 'stack', FEEDBACK: 'real', IOS_SELF: 'self',
+  });
+});

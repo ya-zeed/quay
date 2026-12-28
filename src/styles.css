@@ -817,3 +817,9 @@ button.chip { background: transparent; font-size: inherit; }
 .sim-log em { display: block; font-style: normal; color: var(--ink-3); font-size: 12.5px; }
 /* Waiting for something to arrive is a normal state here, so these lights do not blink. */
 .sim-lights .lamp, .sim-checks .lamp { animation: none; }
+
+.sim-addresses { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 7px; margin: 2px 0 8px; padding: 10px 12px; border: 1px solid var(--rail-soft); border-radius: 6px; background: var(--water); }
+.simulator .sim-clients .sim-addresses li { display: flex; gap: 10px; align-items: flex-start; }
+.sim-addresses .lamp { width: 7px; height: 7px; margin-top: 6px; animation: none; }
+.sim-addresses div { min-width: 0; overflow-wrap: anywhere; }
+.sim-addresses p { color: var(--ink-2); font-size: 12.5px; }

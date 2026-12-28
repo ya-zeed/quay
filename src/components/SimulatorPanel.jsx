@@ -2,13 +2,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Copy, Rocket, Unlink } from 'lucide-react';
 import { nanoCa } from '../../shared/manage.js';
 import { isUp, statusOf } from '../../shared/runtime.js';
-import { SIM_HOSTS, SIM_SETTINGS, simulatorClients, withSimulators } from '../../shared/simulators.js';
+import { SIM_HOSTS, SIM_SETTINGS, addressesFor, simulatorClients, withSimulators } from '../../shared/simulators.js';
 import { api } from '../api.js';
 import { useStore } from '../store.js';
 import { clockTime, copyText, since } from '../format.js';
 
 const ABOUT = {
-  'apple-server': 'Stands in for Apple’s push service and device assignment (Apple Business Manager). It checks what your server sends and answers in Apple’s format.',
+  'apple-server': 'Stands in for Apple’s push service, and for Apple Business Manager: device assignment (DEP) and Apps and Books (VPP). It checks what your server sends and answers in Apple’s format.',
   'google-server': 'Stands in for Google sign-in, the Android Management API and Firebase messages. It checks what your server sends and answers in Google’s format.',
   iphone: 'Enrols in your MDM server, waits for a push, takes the settings it is given and answers, the way an iPhone does. It shows what arrived; it does not run iOS.',
   samsung: 'Enrols through Google, takes the policy it is given and reports back, the way a Samsung does. It shows what arrived; it does not run Android.',
@@ -87,6 +87,30 @@ function Setting({ svc, field }) {
   );
 }
 
+const LEADS = {
+  sim: ['ok', () => 'this simulator'],
+  stack: ['ok', (a) => `${a.host}, on this canvas`],
+  real: ['wait', (_a, who) => `the real ${who}: the simulator has no such address`],
+  self: ['wait', () => 'its own container, not this machine'],
+  outside: ['wait', () => 'a server outside this canvas, so the simulated phone does not see it'],
+};
+
+/** The addresses in a service's variables, and where each one leads during the test. */
+function Addresses({ stack, svc, client, who }) {
+  const list = addressesFor(stack, svc, client);
+  if (!list.length) return null;
+  return (
+    <ul className="sim-addresses" aria-label={`Addresses in the variables of ${client.id}`}>
+      {list.map((a) => (
+        <li key={a.key} className={`tone-${LEADS[a.where][0]}`}>
+          <i className="lamp" />
+          <div><span className="mono">{a.key}</span><p><span className="mono">{a.host}</span> leads to {LEADS[a.where][1](a, who)}</p></div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** Which of your services talk to a simulated server instead of the real one. */
 function Clients({ svc, stack }) {
   const connect = useStore((s) => s.connect);
@@ -107,6 +131,7 @@ function Clients({ svc, stack }) {
                 {on
                   ? <button type="button" className="btn btn-small" onClick={() => disconnect(c.id, svc.id)}><Unlink size={13} />Back to {who}</button>
                   : <button type="button" className="btn btn-small" onClick={() => connect(c.id, svc.id)}><ArrowRight size={13} />Send it here</button>}
+                {on ? <Addresses stack={stack} svc={svc} client={c} who={who} /> : null}
               </li>
             );
           })}

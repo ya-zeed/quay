@@ -1,9 +1,10 @@
-// Stands in for Apple's servers: the push service (APNs, over HTTP/2 with TLS) and device
-// assignment (Apple Business Manager's DEP API). It follows Apple's documented answers and
+// Stands in for Apple's servers: the push service (APNs, over HTTP/2 with TLS), device
+// assignment (Apple Business Manager's DEP API), and apps (applestore.mjs). It follows Apple's documented answers and
 // error reasons, and hands every accepted push to the simulated iPhone it is meant for.
 import crypto from 'node:crypto';
 import http2 from 'node:http2';
 import { keyPem, makeCertificate, newKey } from './der.mjs';
+import { STORE_HOSTS, STORE_PATHS, VPP_HOST, createStore } from './applestore.mjs';
 import { ca, call, createSim, forDisplay, listen, now, readBody, sendJson, sleep, stream } from './common.mjs';
 
 const PUSH_HOSTS = ['api.push.apple.com', 'api.development.push.apple.com'];
@@ -11,7 +12,7 @@ const DEP_HOST = 'mdmenrollment.apple.com';
 export const TOPIC = 'com.apple.mgmt.External.quay-simulator';
 
 const sim = createSim('apple', [
-  { id: 'settings', title: 'Settings received', detail: 'No server has signed in with a push certificate or a DEP token yet.' },
+  { id: 'settings', title: 'Settings received', detail: 'No server has signed in with a push certificate, a DEP token or a VPP token yet.' },
   { id: 'answers', title: 'Answers your server with data', detail: 'Nothing has been asked yet.' },
   { id: 'delivered', title: 'Reached a phone', detail: 'No push has been handed to a phone yet.' },
 ]);
@@ -30,10 +31,12 @@ const authority = ca();
 let accepted = 0;
 let refused = 0;
 let depAnswers = 0;
+let storeAnswers = 0;
 const tally = () => {
   const parts = [];
   if (accepted) parts.push(`${accepted} push${accepted === 1 ? '' : 'es'} accepted`);
   if (depAnswers) parts.push(`${depAnswers} DEP request${depAnswers === 1 ? '' : 's'} answered`);
+  if (storeAnswers) parts.push(`${storeAnswers} app request${storeAnswers === 1 ? '' : 's'} answered`);
   if (refused) parts.push(`${refused} refused`);
   return parts.join(', ');
 };
@@ -245,14 +248,31 @@ async function dep(req, res, url) {
 
 const DEP_PATHS = /^\/(session|account|server\/devices|devices(\/\w+)?|profile(\/devices)?)$/;
 
+// ---- apps and books -------------------------------------------------------------------------
+
+const store = createStore(sim, {
+  tally: (what, line, note = '') => {
+    storeAnswers += 1;
+    sim.check('answers', 'ok', `${tally()}. The last: ${what}.`);
+    sim.say(line, { ok: true, detail: note });
+  },
+  refuse: (text, what, why = '') => {
+    refused += 1;
+    sim.check('answers', 'bad', text);
+    sim.say(`${what} refused`, { ok: false, detail: why });
+  },
+});
+sim.save();
+
 // ---- the addresses ------------------------------------------------------------------------
 
 const key = newKey();
-const cert = makeCertificate({ subject: { cn: PUSH_HOSTS[0], o: 'Quay simulator' }, key, issuer: authority, names: [...PUSH_HOSTS, DEP_HOST], use: 'server' });
+const cert = makeCertificate({ subject: { cn: PUSH_HOSTS[0], o: 'Quay simulator' }, key, issuer: authority, names: [...PUSH_HOSTS, DEP_HOST, VPP_HOST, ...STORE_HOSTS], use: 'server' });
 for (const port of [443, 2197]) {
   const server = http2.createSecureServer({ key: keyPem(key), cert: cert + authority.cert, allowHTTP1: true, requestCert: true, rejectUnauthorized: false }, (req, res) => {
     const host = String(req.headers[':authority'] || req.headers.host || '').split(':')[0];
-    const work = host === DEP_HOST ? dep(req, res, new URL(req.url, `https://${DEP_HOST}`)) : apns(req, res);
+    const url = new URL(req.url, `https://${DEP_HOST}`);
+    const work = host === DEP_HOST ? dep(req, res, url) : host === VPP_HOST || STORE_HOSTS.includes(host) ? store.handle(req, res, url) : apns(req, res);
     Promise.resolve(work).catch((err) => {
       sim.say('The simulator could not answer a request', { ok: false, detail: err.message });
       if (!res.headersSent) sendJson(res, 500, { reason: 'InternalServerError' });
@@ -276,12 +296,15 @@ listen(sim, async (req, res, url) => {
     if (profile && !d.pushed) { d.pushed = now(); d.changed = now(); sim.save(); }
     return sendJson(res, 200, { profile: profile || null });
   }
+  if (url.pathname === '/_sim/licence') return sendJson(res, 200, store.licence(url.searchParams.get('app'), url.searchParams.get('serial')));
   if (DEP_PATHS.test(url.pathname)) return dep(req, res, url);
+  if (STORE_PATHS.test(url.pathname)) return store.handle(req, res, url);
   return false;
 });
 
 sim.facts = {
   dep: { label: 'DEP token (JSON)', value: JSON.stringify(m.dep), secret: true, hint: 'For a server that manages device assignment. With NanoDEP: PUT it to /v1/tokens/<name>. The simulated phones are the assigned devices.' },
+  vpp: { label: 'VPP content token', value: m.vppToken, secret: true, hint: 'For Apps and Books, when your server has no content token. One from Apple Business Manager works too.' },
 };
 sim.actions.clear = () => {
   sim.log.length = 0;

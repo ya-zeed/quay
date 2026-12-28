@@ -36,7 +36,7 @@ export const KINDS = {
   keycloak: { label: 'Keycloak', group: 'Identity and devices', hint: 'Sign-in and single sign-on', color: '#7FB5E6', web: 8080, match: /keycloak/i },
   'step-ca': { label: 'step-ca', group: 'Identity and devices', hint: 'Private certificate authority', color: '#F2C230', web: null, match: /step-ca|smallstep/i },
   nanomdm: { label: 'NanoMDM', group: 'Identity and devices', hint: 'Apple device management', color: '#9FB3CC', match: /nanomdm|micromdm/i },
-  'apple-server': { label: 'Apple server', group: 'Simulators', hint: 'Stands in for APNs and device assignment', color: '#D5DDE8', web: null, match: null },
+  'apple-server': { label: 'Apple server', group: 'Simulators', hint: 'Stands in for APNs, DEP and VPP', color: '#D5DDE8', web: null, match: null },
   'google-server': { label: 'Google server', group: 'Simulators', hint: 'Stands in for Android management and FCM', color: '#6FA8F5', web: null, match: null },
   iphone: { label: 'iPhone', group: 'Simulators', hint: 'Enrols, receives settings and answers', color: '#D5DDE8', web: null, match: null },
   samsung: { label: 'Samsung', group: 'Simulators', hint: 'Enrols, receives settings and answers', color: '#8FA3FF', web: null, match: null },

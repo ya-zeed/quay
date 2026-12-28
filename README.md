@@ -255,7 +255,7 @@ yes, no or not yet for each, and lists what arrived and the conversation.
 
 | Simulator | What it does |
 | --- | --- |
-| Apple server | The push service (APNs, HTTP/2 with your push certificate or p8 token) and device assignment (the DEP API of Apple Business Manager). |
+| Apple server | The push service (APNs, HTTP/2 with your push certificate or p8 token), device assignment (the DEP API), Apps and Books licences (VPP v2 and the legacy API, with notifications) and iTunes app lookup. |
 | Google server | Service-account sign-in, the Android Management API (policies, enrolment tokens, devices, commands) and Firebase messages (FCM v1). |
 | iPhone | Enrols in NanoMDM or from an enrolment profile (SCEP included), waits for a push, takes profiles, apps, commands and declarations, and answers. |
 | Samsung | Enrols with an Android Management enrolment token, applies the policy, carries out commands, receives Firebase messages, and reports back. |
@@ -270,6 +270,13 @@ yes, no or not yet for each, and lists what arrived and the conversation.
 Good to know:
 
 - In the three-tier view the simulators sit in a frame of their own under the tiers.
+- Under a service that is sent to a simulator, its tab lists the addresses in that service's
+  variables and where each leads: to the simulator, to a service on the canvas, or still
+  outside. An address such as `https://mdm.example.com` leads to that server, not to the
+  NanoMDM on the canvas; use `http://nanomdm:9000` while testing.
+- Every App Store number is accepted, with 100 licences. Names and bundle IDs are made up,
+  except for Pages, Numbers and Keynote, because only the App Store knows the real ones.
+  An app sent with a device licence installs only when the phone was given one.
 - **Never in production.** Exports for production and USB releases leave out the
   simulators, their lines and their certificate.
 - While a service is sent to a simulator, it does not reach real phones. **Back to

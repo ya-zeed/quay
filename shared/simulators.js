@@ -5,7 +5,7 @@
 // simulator's program, its certificate authority, the names to answer for) is added here
 // when the local compose file is written, so none of it is ever saved in the canvas.
 // A production file has no simulators in it at all: they are taken out first.
-import { nanoCa, setNanoCa } from './manage.js';
+import { expand, nanoCa, setNanoCa } from './manage.js';
 
 export const SIM_IMAGE = 'node:22-alpine';
 export const SIM_DIR = '/quay-sim';
@@ -22,13 +22,13 @@ export function simulatorFromCommand(command = '') {
 
 /** The real names each simulated server answers for, inside the services linked to it. */
 export const SIM_HOSTS = {
-  'apple-server': ['api.push.apple.com', 'api.development.push.apple.com', 'mdmenrollment.apple.com'],
+  'apple-server': ['api.push.apple.com', 'api.development.push.apple.com', 'mdmenrollment.apple.com', 'vpp.itunes.apple.com', 'itunes.apple.com', 'uclient-api.itunes.apple.com', 'api.ent.apple.com'],
   'google-server': ['androidmanagement.googleapis.com', 'oauth2.googleapis.com', 'fcm.googleapis.com'],
 };
 
 /** Optional settings, kept as variables of the simulator and shown in its own tab. */
 export const SIM_SETTINGS = {
-  'apple-server': [],
+  'apple-server': [{ key: 'VPP_NOTIFY_URL', label: 'Send VPP notifications to', placeholder: 'http://api-1:3000/vpp/notifications', hint: 'Optional. Needed when your server registers its public address: the simulator never sends anything outside this machine’s Docker network by itself.' }],
   'google-server': [{ key: 'PUBSUB_PUSH_URL', label: 'Send status reports to', placeholder: 'http://api-1:3000/google/notifications', hint: 'Optional. The address in your server that Pub/Sub pushes device notifications to.' }],
   iphone: [{ key: 'ENROLL_URL', label: 'Enrolment profile address', placeholder: 'http://api-1:3000/enroll', hint: 'Optional. The phone downloads this profile first and follows it, SCEP included. Left empty, it enrols straight in the linked NanoMDM.' }],
   samsung: [{ key: 'ENROLLMENT_TOKEN', label: 'Enrolment token', placeholder: 'the newest one', hint: 'Optional. Left empty, the phone uses the newest token your server creates.' }],
@@ -195,4 +195,29 @@ const APPS = new Set(['nestjs', 'node', 'php', 'custom']);
 export function simulatorClients(stack, sim) {
   if (sim.kind === 'apple-server') return [...stack.services.filter((s) => s.kind === 'nanomdm'), ...stack.services.filter((s) => APPS.has(s.kind))];
   return sim.kind === 'google-server' ? stack.services.filter((s) => APPS.has(s.kind)) : [];
+}
+
+const REAL = { 'apple-server': /(^|\.)(apple|mzstatic)\.com$/i, 'google-server': /(^|\.)(googleapis|google)\.com$/i };
+const ABOUT_KEY = { 'apple-server': /(^|_)(IOS|APPLE|APNS?|MDM|NANO\w*|DEP|VPP|ACME|SCEP|ITUNES)(_|$)/i, 'google-server': /(^|_)(ANDROID|GOOGLE|FCM|FIREBASE|AMAPI|PUBSUB)(_|$)/i };
+
+/**
+ * Where the addresses in a service's variables lead while it is sent to `sim`:
+ *   sim      this simulator answers            stack    another service on the canvas
+ *   real     still the real Apple or Google    self     the service's own container
+ *   outside  a server that is not on this canvas
+ */
+export function addressesFor(stack, sim, svc) {
+  const out = [];
+  for (const e of svc.env || []) {
+    const value = expand(stack, svc, e.value || '').trim();
+    const m = /^(?:([a-z][a-z0-9+.-]*):\/\/(?:[^@/\s]*@)?)?([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)(?::\d+)?(?:[/?#]|$)/i.exec(value);
+    if (!m) continue;
+    const host = m[2].toLowerCase();
+    const real = REAL[sim.kind].test(host);
+    // Without http:// in front, only a name that is surely a server counts: not "true" or "cert.pem".
+    if (!real && (!/^https?$/i.test(m[1] || '') || !ABOUT_KEY[sim.kind].test(e.key))) continue;
+    const where = SIM_HOSTS[sim.kind].includes(host) ? 'sim' : real ? 'real' : stack.services.some((s) => s.id === host || s.containerName === host) ? 'stack' : /^(localhost|127\.|0\.0\.0\.0)/.test(host) ? 'self' : 'outside';
+    out.push({ key: e.key, host, where });
+  }
+  return out;
 }
