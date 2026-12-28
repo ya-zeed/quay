@@ -37,14 +37,22 @@ const device = { ...m.device, model: 'iPhone17,1', name: 'iPhone 16 Pro', os: '2
 
 if (sim.received.length) sim.check('settings', 'ok', `${sim.received.length} kept from before the restart. The latest is “${sim.received[0].name}”.`);
 
+let root = null;
 const facts = () => {
   sim.facts = {
     serial: { label: 'Serial number', value: device.serial },
     udid: { label: 'Device ID (UDID)', value: device.udid },
     ...(m.enrolment ? { server: { label: 'MDM server', value: m.enrolment.serverUrl }, topic: { label: 'Push topic', value: m.enrolment.topic } } : {}),
+    ...(root ? { root } : {}),
   };
 };
 facts();
+
+/** The root your server has to trust to believe this phone, kept among the details. */
+function showRoot(identity) {
+  root = { label: 'Root certificate (PEM)', value: (identity?.root || ca().cert).trim(), secret: true, hint: identity ? 'The root of your step-ca. A server that checks the phone’s certificate, or the signature in x-apple-aspen-deviceinfo, has to trust it.' : 'The simulators’ own authority. A server that checks the signature in x-apple-aspen-deviceinfo has to trust it.' };
+  facts();
+}
 
 // ---- the identity certificate -------------------------------------------------------------
 
@@ -148,6 +156,12 @@ function answered(what, answer) {
 
 // ---- enrolling ----------------------------------------------------------------------------
 
+/** What an iPhone tells about itself before it enrols: a property list it signs, chain included. */
+const machineInfo = (signer) => signMessage({
+  content: Buffer.from(toPlist({ UDID: device.udid, SERIAL: device.serial, PRODUCT: device.model, VERSION: device.build, OS_VERSION: device.os, LANGUAGE: 'en', IMEI: device.imei, MDM_CAN_REQUEST_SOFTWARE_UPDATE: true, SOFTWARE_UPDATE_DEVICE_ID: device.model })),
+  cert: signer.cert, key: signer.key,
+});
+
 /** Unwraps a signed profile and reads it. */
 function readProfile(body) {
   let data = body;
@@ -159,6 +173,10 @@ function readProfile(body) {
 
 /** Where the enrolment profile comes from: an address, Apple's device assignment, or the linked server. */
 async function findProfile(id) {
+  const signer = id || ownIdentity();
+  showRoot(id);
+  // iOS adds this to the first request for a web enrolment address.
+  const webHeaders = () => ({ 'x-apple-aspen-deviceinfo': machineInfo(signer).toString('base64'), ...(id && ENROLL_CERT_HEADER ? { [ENROLL_CERT_HEADER.toLowerCase()]: encodeURIComponent(id.cert) } : {}) });
   const fetchFrom = async (url, options, what) => {
     const answer = await call(url, options);
     if (answer.status !== 200) throw new Error(`${url} answered ${answer.status} instead of an enrolment profile. ${snippet(answer.body)}`.trim());
@@ -167,18 +185,19 @@ async function findProfile(id) {
   };
   if (ENROLL_URL) {
     try {
-      return await fetchFrom(ENROLL_URL, { identity: id, headers: id && ENROLL_CERT_HEADER ? { [ENROLL_CERT_HEADER.toLowerCase()]: encodeURIComponent(id.cert) } : {} }, 'the enrolment address');
+      return await fetchFrom(ENROLL_URL, { identity: id, headers: webHeaders() }, 'the enrolment address');
     } catch (err) {
       if (!/ answered 40[13] /.test(err.message)) throw err;
-      throw new Error(`${err.message} ${id ? `The phone showed the certificate it got by attesting${ENROLL_CERT_HEADER ? ` (also in ${ENROLL_CERT_HEADER})` : ''}, and the server did not accept it. Check which CA your server trusts, and what else it checks.` : 'If your server wants a certificate from step-ca first, let the phone attest: see “Attest with step-ca” in its tab.'}`);
+      throw new Error(`${err.message} ${id ? `The phone showed the certificate it got by attesting${ENROLL_CERT_HEADER ? ` (also in ${ENROLL_CERT_HEADER})` : ''}, and signed x-apple-aspen-deviceinfo with it. A real iPhone signs that header with a certificate that leads to the Apple Root CA, so for the test your server also has to trust the root under “Details for your server”.` : 'If your server wants a certificate from step-ca first, let the phone attest: see “Attest with step-ca” in its tab.'}`);
     }
   }
   if (APNS) {
     const { profile } = JSON.parse((await call(`${APNS}/_sim/activate`, { method: 'POST', body: JSON.stringify({ serial: device.serial, model: device.name }) })).body);
+    const anchors = (profile?.anchor_certs || []).map((c) => pem('CERTIFICATE', Buffer.from(c, 'base64')));
+    // With a web page set, the phone opens that instead of asking the profile address.
+    if (profile?.configuration_web_url) return fetchFrom(profile.configuration_web_url, { identity: id, headers: webHeaders(), trust: anchors }, 'the web page of Apple’s device assignment');
     if (profile?.url) {
-      const about = toPlist({ UDID: device.udid, SERIAL: device.serial, PRODUCT: device.model, VERSION: device.build, OS_VERSION: device.os, LANGUAGE: 'en', IMEI: device.imei });
-      const signer = id || ownIdentity();
-      return fetchFrom(profile.url, { identity: id, method: 'POST', headers: { 'content-type': 'application/pkcs7-signature' }, body: signMessage({ content: Buffer.from(about), cert: signer.cert, key: signer.key }), trust: (profile.anchor_certs || []).map((c) => pem('CERTIFICATE', Buffer.from(c, 'base64'))) }, 'Apple’s device assignment');
+      return fetchFrom(profile.url, { identity: id, method: 'POST', headers: { 'content-type': 'application/pkcs7-signature' }, body: machineInfo(signer), trust: anchors }, 'Apple’s device assignment');
     }
   }
   if (MDM_URL) {
@@ -192,13 +211,15 @@ async function findProfile(id) {
 // A certificate from SCEP that was not used yet, because enrolling failed after it. The next
 // try uses it: many SCEP servers refuse to give the same name a second one.
 let unused = null;
+let proof = null; // the same for the certificate the phone attested for
 
 async function enrol() {
   // A server that guards its enrolment address wants to see the certificate before the profile.
   let first = null;
   if (ACME_URL && (ENROLL_URL || MDM_URL || APNS)) {
     try {
-      first = await attested();
+      first = proof || (await attested());
+      proof = first;
     } catch (err) {
       throw new Error(`The phone could not attest: ${err.message.replace(/\.$/, '')}.`);
     }
@@ -241,7 +262,7 @@ async function enrol() {
     // An address set in Quay wins: the public name in a profile often leads nowhere inside Docker.
     serverUrl: MDM_URL || mdm.ServerURL, checkInUrl: CHECKIN_URL || (MDM_URL && mdm.CheckInURL ? new URL(new URL(mdm.CheckInURL).pathname, MDM_URL).href : MDM_URL || mdm.CheckInURL || mdm.ServerURL),
     topic: mdm.Topic, signMessage: Boolean(mdm.SignMessage), identity, trust,
-    dep: found.what.startsWith('Apple'), token: crypto.randomBytes(32).toString('hex'), magic: crypto.randomUUID().toUpperCase(), done: false,
+    dep: /Apple’s device assignment/.test(found.what), token: crypto.randomBytes(32).toString('hex'), magic: crypto.randomUUID().toUpperCase(), done: false,
   };
   const e = m.enrolment;
   const hello = await checkIn({ MessageType: 'Authenticate', Topic: e.topic, SerialNumber: device.serial, Model: device.model, ModelName: 'iPhone', ProductName: device.model, DeviceName: device.name, OSVersion: device.os, BuildVersion: device.build, IMEI: device.imei });
@@ -250,6 +271,7 @@ async function enrol() {
   if (!answered('TokenUpdate', second)) throw new Error(`The server refused the phone’s push token with ${second.status}. ${snippet(second.body)}`.trim());
   e.done = true;
   unused = null;
+  proof = null;
   e.at = now();
   sim.save();
   facts();
@@ -506,15 +528,19 @@ sim.actions.enrol = async () => {
   if (busy) await busy;
   if (m.enrolment) m.enrolment.done = false;
   unused = null;
+  proof = null;
   wake();
   return 'The phone is enrolling again.';
 };
 sim.actions.erase = async () => {
   if (busy) await busy;
   erase();
+  proof = null;
   wake();
   return 'Erased the phone. It enrols again as if it were new.';
 };
+
+if (m.enrolment) showRoot(m.enrolment.identity.issued ? m.enrolment.identity : null);
 
 listen(sim);
 

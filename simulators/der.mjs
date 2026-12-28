@@ -161,8 +161,9 @@ export function makeRequest({ subject, key, challenge }) {
 
 /** Signs `content`. Detached leaves the content itself out, as the Mdm-Signature header does. */
 export function signMessage({ content, cert, key, detached = false, attributes = [] }) {
-  const der = new crypto.X509Certificate(cert).raw;
-  const { serial, issuer } = certFields(der);
+  // The signer's certificate comes first; the ones after it in the PEM text go along, as Apple's devices do.
+  const chain = cert.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g).map((c) => new crypto.X509Certificate(c).raw);
+  const { serial, issuer } = certFields(chain[0]);
   const attr = (id, value) => seq(oid(id), set(value));
   const list = [
     attr(OID.contentType, oid(OID.data)),
@@ -174,7 +175,7 @@ export function signMessage({ content, cert, key, detached = false, attributes =
   const signature = crypto.sign('sha256', set(...list), key);
   const signer = seq(int(1), seq(issuer, serial), algorithm, tlv(0xa0, ...list), seq(oid(OID.rsa), nul()), octet(signature));
   const inner = detached ? seq(oid(OID.data)) : seq(oid(OID.data), tlv(0xa0, octet(content)));
-  return seq(oid(OID.signed), tlv(0xa0, seq(int(1), set(algorithm), inner, tlv(0xa0, der), set(signer))));
+  return seq(oid(OID.signed), tlv(0xa0, seq(int(1), set(algorithm), inner, tlv(0xa0, ...chain), set(signer))));
 }
 
 /** Opens a signed message without checking who signed it: { content, certs, attributes }. */

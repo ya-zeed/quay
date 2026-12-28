@@ -29,7 +29,7 @@ export function attestation({ key, device, token }) {
 
 /**
  * Asks the ACME server for a certificate. `identifier` is the phone's serial number or ID.
- * Returns { cert (with its chain), key }.
+ * Returns { cert (with its chain), key, root }.
  */
 export async function attest({ directory, device, identifier = device.serial, subject = { cn: device.serial }, trust = [] }) {
   const host = new URL(directory).host;
@@ -72,5 +72,5 @@ export async function attest({ directory, device, identifier = device.serial, su
   const final = (await post(order.data.finalize, { csr: b64(makeRequest({ subject, key })) })).data;
   if (!final.certificate) throw new Error(`${host} did not issue the certificate: ${final.error?.detail || final.status}`);
   const { body } = await post(final.certificate, null);
-  return { cert: body, key: keyPem(key), issued: true };
+  return { cert: body, key: keyPem(key), issued: true, root: roots?.status === 200 ? roots.body.toString() : '' };
 }

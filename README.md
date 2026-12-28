@@ -291,7 +291,8 @@ Good to know:
   address): press **Attest with step-ca** in the iPhone's tab. The phone then goes through
   ACME device attestation with the step-ca on the canvas, and shows the certificate over
   mTLS, or in a header you name. step-ca gets a provisioner called `quay-simulator` for
-  this, because its usual one accepts only attestations signed by Apple. Your server and
+  this, because its usual one accepts only attestations signed by Apple. The phone also
+  sends `x-apple-aspen-deviceinfo`, signed with that certificate. Your server and
   NanoMDM have to trust the root of that step-ca. Use it on a step-ca for testing only.
 - A backend outside Docker can call the simulators directly: Apple's DEP API at
   `http://localhost:8180`, Google at `http://localhost:8181`.

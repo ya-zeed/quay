@@ -244,3 +244,11 @@ test('an attestation carries the serial number, the ID and the challenge', async
   const cert = makeCertificate({ subject: { cn: 'x' }, key: newKey(), issuer: ca, extra: [['1.2.840.113635.100.8.9.1', Buffer.from('SERIAL1')]] });
   assert.ok(new crypto.X509Certificate(cert).raw.includes(Buffer.from('SERIAL1')));
 });
+
+test('a signed message carries the whole chain, the signer first', () => {
+  const key = newKey();
+  const cert = makeCertificate({ subject: { cn: 'phone' }, key, issuer: ca, use: 'client' });
+  const { certs, content } = openMessage(signMessage({ content: Buffer.from('info'), cert: cert + ca.cert, key }));
+  assert.deepEqual(certs.map((c) => new crypto.X509Certificate(c).subject.split('\n')[0]), ['CN=phone', 'CN=Quay simulator CA (testing only)']);
+  assert.equal(content.toString(), 'info');
+});
