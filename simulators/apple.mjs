@@ -168,8 +168,11 @@ function depSignIn(req, url) {
   return good ? { note: 'with the simulator’s own token' } : { error: 'the OAuth signature is wrong' };
 }
 
-const asDevice = (d) => ({ serial_number: d.serial, model: d.model, description: d.model, color: 'BLACK', device_family: 'iPhone', os: 'iOS', device_assigned_by: 'simulator@quay.invalid', device_assigned_date: d.since, profile_status: d.profile ? (d.pushed ? 'pushed' : 'assigned') : 'empty', ...(d.profile ? { profile_uuid: d.profile, profile_assign_time: d.assigned } : {}), ...(d.pushed ? { profile_push_time: d.pushed } : {}) });
+const asDevice = (d) => ({ serial_number: d.serial, model: d.model, description: d.model, color: 'BLACK', device_family: 'iPhone', os: 'iOS', asset_tag: '', wifi_mac_address: d.wifi || '', bluetooth_mac_address: d.bluetooth || '', imei: d.imei ? [d.imei] : [], meid: d.imei ? [d.imei.slice(0, 14)] : [], is_replacement_device: false, released_by_replacement: false, device_assigned_by: 'simulator@quay.invalid', device_assigned_date: d.since, profile_status: d.profile ? (d.pushed ? 'pushed' : 'assigned') : 'empty', ...(d.profile ? { profile_uuid: d.profile, profile_assign_time: d.assigned } : {}), ...(d.pushed ? { profile_push_time: d.pushed } : {}) });
 
+// What the account may call, as Apple lists it.
+const DEP_URLS = [['/server/devices', ['POST'], 100, 1000], ['/devices/sync', ['POST'], 100, 1000], ['/devices', ['POST'], 1000, 1000], ['/profile', ['GET', 'POST'], 1000, 1000], ['/profile/devices', ['POST', 'DELETE'], 1000, 1000]]
+  .map(([uri, http_method, normal, maximum]) => ({ uri, http_method, limit: { default: normal, maximum } }));
 const PROFILE_REQUIRED = ['profile_name', 'url'];
 
 async function dep(req, res, url) {
@@ -204,7 +207,7 @@ async function dep(req, res, url) {
   };
   const all = Object.values(m.devices);
   const route = `${req.method} ${url.pathname}`;
-  if (route === 'GET /account') return answer({ server_name: 'Quay simulator', server_uuid: m.serverUuid, admin_id: 'admin@quay.invalid', facilitator_id: 'admin@quay.invalid', org_name: 'Quay simulator', org_email: 'admin@quay.invalid', org_phone: '000', org_address: 'Nowhere', org_id: '1000000000', org_id_hash: crypto.createHash('sha256').update('quay-simulator').digest('hex'), org_type: 'org', org_version: 'v2' }, 'account details returned');
+  if (route === 'GET /account') return answer({ server_name: 'Quay simulator', server_uuid: m.serverUuid, admin_id: 'admin@quay.invalid', facilitator_id: 'admin@quay.invalid', org_name: 'Quay simulator', org_email: 'admin@quay.invalid', org_phone: '000', org_address: 'Nowhere', org_id: '1000000000', org_id_hash: crypto.createHash('sha256').update('quay-simulator').digest('hex'), org_type: 'org', org_version: 'v2', urls: DEP_URLS }, 'account details returned');
   if (route === 'POST /server/devices' || route === 'POST /devices/sync') {
     const sync = url.pathname === '/devices/sync';
     if (sync && !body.cursor) return refuse(400, 'CURSOR_REQUIRED', 'a sync needs the cursor of an earlier answer');
@@ -288,10 +291,9 @@ listen(sim, async (req, res, url) => {
   if (url.pathname === '/_sim/topic') return sendJson(res, 200, { topic: TOPIC });
   if (url.pathname === '/_sim/activate') {
     // A phone out of its box asks Apple whether an organisation owns it.
-    const { serial, model } = JSON.parse(await readBody(req));
-    const known = m.devices[serial];
-    if (!known) { m.devices[serial] = { serial, model, since: now(), changed: now() }; sim.save(); }
-    const d = m.devices[serial];
+    const { serial, model, imei, wifi, bluetooth } = JSON.parse(await readBody(req));
+    const d = (m.devices[serial] ||= { serial, model, since: now(), changed: now() });
+    if (d.wifi !== wifi) { Object.assign(d, { imei, wifi, bluetooth }); sim.save(); }
     const profile = d.profile ? m.profiles[d.profile] : null;
     if (profile && !d.pushed) { d.pushed = now(); d.changed = now(); sim.save(); }
     return sendJson(res, 200, { profile: profile || null });

@@ -33,7 +33,9 @@ m.device ||= {
 m.profiles ||= {}; // installed profiles by identifier
 m.apps ||= {}; // managed apps by bundle ID
 sim.save();
-const device = { ...m.device, model: 'iPhone17,1', name: 'iPhone 16 Pro', os: '26.1', build: '23B85' };
+// Addresses of its own, the same after every restart. 02 marks them as made up.
+const mac = (part) => `02:${crypto.createHash('sha1').update(m.device.serial + part).digest('hex').match(/../g).slice(0, 5).join(':')}`;
+const device = { ...m.device, wifi: mac('wifi'), bluetooth: mac('bluetooth'), model: 'iPhone17,1', name: 'iPhone 16 Pro', os: '26.1', build: '23B85' };
 
 if (sim.received.length) sim.check('settings', 'ok', `${sim.received.length} kept from before the restart. The latest is “${sim.received[0].name}”.`);
 
@@ -179,7 +181,7 @@ function readProfile(body) {
 }
 
 /** What a phone does out of its box: Apple says whether an organisation owns it, and which profile it gets. */
-const askApple = async () => JSON.parse((await call(`${APNS}/_sim/activate`, { method: 'POST', body: JSON.stringify({ serial: device.serial, model: device.name }) })).body).profile;
+const askApple = async () => JSON.parse((await call(`${APNS}/_sim/activate`, { method: 'POST', body: JSON.stringify({ serial: device.serial, model: device.name, imei: device.imei, wifi: device.wifi, bluetooth: device.bluetooth }) })).body).profile;
 
 /** Says what a server sent in place of a profile, with passwords and tokens left out. */
 function describeAnswer({ body, headers = {} }, err) {
@@ -341,7 +343,7 @@ const failed = (code, domain, text) => ({ Status: 'Error', ErrorChain: [{ ErrorC
 const INFO = () => ({
   UDID: device.udid, SerialNumber: device.serial, DeviceName: m.name || device.name, Model: device.model, ModelName: 'iPhone', ModelNumber: 'MYMG3', ProductName: device.model, OSVersion: device.os, BuildVersion: device.build,
   IMEI: device.imei, DeviceCapacity: 256, AvailableDeviceCapacity: 201.5, BatteryLevel: 0.82, CellularTechnology: 1, IsSupervised: true, IsMultiUser: false, IsRoaming: false, IsActivationLockEnabled: false, IsCloudBackupEnabled: false, IsDeviceLocatorServiceEnabled: false, IsMDMLostModeEnabled: Boolean(m.lost), IsNetworkTethered: false,
-  DataRoamingEnabled: false, VoiceRoamingEnabled: false, PersonalHotspotEnabled: false, AwaitingConfiguration: false, iTunesStoreAccountIsActive: false, WiFiMAC: '02:00:00:00:00:01', BluetoothMAC: '02:00:00:00:00:02', ModemFirmwareVersion: '1.0', TimeZone: 'Asia/Riyadh',
+  DataRoamingEnabled: false, VoiceRoamingEnabled: false, PersonalHotspotEnabled: false, AwaitingConfiguration: false, iTunesStoreAccountIsActive: false, WiFiMAC: device.wifi, BluetoothMAC: device.bluetooth, ModemFirmwareVersion: '1.0', TimeZone: 'Asia/Riyadh',
 });
 
 const COMMANDS = {
