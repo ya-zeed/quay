@@ -229,15 +229,15 @@ async function asBase64(file) {
 function Tokens({ containerId, vpp, onDone }) {
   const notify = useStore((s) => s.notify);
   const [busy, setBusy] = useState(false);
-  const make = async (file) => {
+  const make = async (file, action, type, said) => {
     if (!file) return;
     setBusy(true);
     try {
-      const { name, content, problem } = (await api.manage(containerId, 'simulator', { action: 'token', content: await asBase64(file) })).message;
+      const { name, content, problem } = (await api.manage(containerId, 'simulator', { action, content: await asBase64(file) })).message;
       if (problem) notify(problem, 'bad');
       else {
-        download(name, content, 'application/pkcs7-mime');
-        notify('Downloaded the server token. Upload it in your server.', 'ok');
+        download(name, content, type);
+        notify(said, 'ok');
       }
       await onDone();
     } catch (err) {
@@ -247,6 +247,22 @@ function Tokens({ containerId, vpp, onDone }) {
     }
   };
   return (
+    <>
+    <section>
+      <h3>Push certificate (APNs)</h3>
+      <ol className="sim-steps">
+        <li><p>Download the certificate signing request (CSR) from your own server, as you would for Apple’s push certificates site.</p></li>
+        <li>
+          <p>Give it to the simulator here. You get the push certificate (.pem) back.</p>
+          <label className={`btn btn-small${busy ? ' is-disabled' : ''}`}>
+            {busy ? 'Working…' : 'Choose the CSR'}
+            <input type="file" className="sr-only" disabled={busy} onChange={(e) => { make(e.target.files[0], 'pushcert', 'application/x-pem-file', 'Downloaded the push certificate. Upload it in your server.'); e.target.value = ''; }} />
+          </label>
+        </li>
+        <li><p>Upload that certificate in your server.</p></li>
+      </ol>
+      <p className="field-hint">It works with this simulator only. Pushes to real phones need the certificate from Apple, so keep that one for your real server.</p>
+    </section>
     <section>
       <h3>Tokens from Apple Business Manager</h3>
       <ol className="sim-steps">
@@ -255,7 +271,7 @@ function Tokens({ containerId, vpp, onDone }) {
           <p>Give it to the simulator here. You get the MDM server token (.p7m) back.</p>
           <label className={`btn btn-small${busy ? ' is-disabled' : ''}`}>
             {busy ? 'Working…' : 'Choose the server certificate'}
-            <input type="file" className="sr-only" disabled={busy} onChange={(e) => { make(e.target.files[0]); e.target.value = ''; }} />
+            <input type="file" className="sr-only" disabled={busy} onChange={(e) => { make(e.target.files[0], 'token', 'application/pkcs7-mime', 'Downloaded the server token. Upload it in your server.'); e.target.value = ''; }} />
           </label>
         </li>
         <li><p>Upload that file in your server. The simulated phones count as assigned to it already.</p></li>
@@ -265,6 +281,7 @@ function Tokens({ containerId, vpp, onDone }) {
       </div>
       <p className="field-hint">The content token is for apps (VPP), and needs no certificate. Send your server to this simulator before you upload either, or it asks the real Apple and is refused.</p>
     </section>
+    </>
   );
 }
 

@@ -305,6 +305,8 @@ Good to know:
 - **A server that wants the MDM server token from Apple Business Manager** (`.p7m`): give the
   server certificate to the Apple simulator's tab instead of Apple, and upload the file it
   returns. The content token for apps (`.vpptoken`) is there as well.
+- **A server that wants an APNs certificate for its CSR**: give the CSR to the Apple simulator's
+  tab and upload the certificate it returns. It works with the simulator only.
 - **A server that shows a sign-in page before it gives the profile**: the iPhone's tab offers
   to open that page in your browser. Sign in there, then give the downloaded `.mobileconfig`
   to the phone.

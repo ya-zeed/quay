@@ -90,7 +90,7 @@ export function pem(label, der) {
 // ---- certificates -------------------------------------------------------------------------
 
 const OID = {
-  cn: '2.5.4.3', o: '2.5.4.10', uid: '0.9.2342.19200300.100.1.1',
+  c: '2.5.4.6', cn: '2.5.4.3', o: '2.5.4.10', uid: '0.9.2342.19200300.100.1.1',
   sha256Rsa: '1.2.840.113549.1.1.11', rsa: '1.2.840.113549.1.1.1', sha256: '2.16.840.1.101.3.4.2.1',
   data: '1.2.840.113549.1.7.1', signed: '1.2.840.113549.1.7.2', enveloped: '1.2.840.113549.1.7.3',
   contentType: '1.2.840.113549.1.9.3', digest: '1.2.840.113549.1.9.4', signingTime: '1.2.840.113549.1.9.5', challenge: '1.2.840.113549.1.9.7',
@@ -98,13 +98,13 @@ const OID = {
   gcm128: '2.16.840.1.101.3.4.1.6', gcm256: '2.16.840.1.101.3.4.1.46',
 };
 const ALG_SIGN = () => seq(oid(OID.sha256Rsa), nul());
-const name = (parts) => seq(...Object.entries(parts).map(([k, v]) => set(seq(oid(OID[k]), utf8(v)))));
+const name = (parts) => seq(...Object.entries(parts).map(([k, v]) => set(seq(oid(OID[k]), k === 'c' ? printable(v) : utf8(v)))));
 const ext = (id, critical, value) => seq(oid(id), ...(critical ? [bool(true)] : []), octet(value));
 const sha1 = (b) => crypto.createHash('sha1').update(b).digest();
 
 export const newKey = () => crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
 export const keyPem = (key) => key.export({ type: 'pkcs8', format: 'pem' });
-const spkiOf = (key) => crypto.createPublicKey(key).export({ type: 'spki', format: 'der' });
+const spkiOf = (key) => (key.type === 'public' ? key : crypto.createPublicKey(key)).export({ type: 'spki', format: 'der' });
 
 /** The serial number, issuer and subject of a certificate, as raw DER. */
 function certFields(der) {
@@ -148,6 +148,14 @@ export function makeCertificate({ subject, key, issuer, days = 825, ca = false, 
 export function makeCa() {
   const key = newKey();
   return { cert: makeCertificate({ subject: { cn: 'Quay simulator CA (testing only)', o: 'Quay' }, key, ca: true, days: 3650 }), key: keyPem(key) };
+}
+
+/** Reads a certificate request (DER): its public key, and whether the owner of the key signed it. */
+export function readRequest(der) {
+  const [info, , signature] = read(der).kids;
+  const key = crypto.createPublicKey({ key: info.kids[2].raw, format: 'der', type: 'spki' });
+  const signed = ['sha256', 'sha1', 'sha384', 'sha512'].some((hash) => crypto.verify(hash, info.raw, key, signature.body.subarray(1)));
+  return { key, signed };
 }
 
 /** A certificate request with a challenge password, as SCEP wants it. */

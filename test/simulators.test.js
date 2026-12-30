@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { decryptWith, encryptFor, makeCa, makeCertificate, newKey, openMessage, signMessage } from '../simulators/der.mjs';
+import { makeRequest, readRequest, decryptWith, encryptFor, makeCa, makeCertificate, newKey, openMessage, signMessage } from '../simulators/der.mjs';
 import { parsePlist, toPlist } from '../simulators/plist.mjs';
 import { buildCompose, parseCompose } from '../shared/compose.js';
 import { buildHandoff } from '../shared/handoff.js';
@@ -304,4 +304,17 @@ test('addresses are shown without tokens, and opened where a browser finds them'
   assert.equal(forBrowser('https://api:3399/login/abc?x=1'), 'https://localhost:3399/login/abc?x=1');
   assert.equal(forBrowser('https://web/a'), 'https://localhost:8443/a');
   assert.equal(forBrowser('https://172.30.47.133:3333/a'), 'https://172.30.47.133:3333/a');
+});
+
+test('a certificate request gives its key back, and a changed one is noticed', () => {
+  const key = newKey();
+  const der = makeRequest({ subject: { cn: 'push' }, key });
+  const read = readRequest(der);
+  assert.ok(read.signed);
+  const cert = new crypto.X509Certificate(makeCertificate({ subject: { uid: 'com.apple.mgmt.External.y', cn: 'APSP:y', c: 'US' }, key: read.key, issuer: ca, use: 'client' }));
+  assert.ok(cert.checkPrivateKey(key));
+  assert.match(cert.subject, /UID=com\.apple\.mgmt\.External\.y\nCN=APSP:y\nC=US/);
+  const changed = Buffer.from(der);
+  changed[der.indexOf('push')] = 0x50;
+  assert.equal(readRequest(changed).signed, false);
 });

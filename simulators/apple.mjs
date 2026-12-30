@@ -3,7 +3,8 @@
 // error reasons, and hands every accepted push to the simulated iPhone it is meant for.
 import crypto from 'node:crypto';
 import http2 from 'node:http2';
-import { encryptFor, keyPem, makeCertificate, newKey } from './der.mjs';
+import { encryptFor, keyPem, makeCertificate, newKey, readRequest } from './der.mjs';
+import { parsePlist } from './plist.mjs';
 import { STORE_HOSTS, STORE_PATHS, VPP_HOST, createStore } from './applestore.mjs';
 import { ca, call, createSim, forDisplay, listen, now, readBody, sendJson, sleep, stream } from './common.mjs';
 
@@ -332,6 +333,44 @@ sim.actions.token = (body) => {
   sim.receive({ id: 'depcert', name: certificate.subject.replace(/\n/g, ', ') || 'Server certificate', type: 'Server certificate for DEP', settings: { validUntil: certificate.validTo } });
   sim.say('Made a server token file', { ok: true, detail: 'only the server that owns the certificate can open it' });
   return { name: `Quay_simulator_Token_${now().slice(0, 10)}_smime.p7m`, content: tokenFile(certificate) };
+};
+// ---- the push certificate -------------------------------------------------------------------
+
+/** The request inside an uploaded file: a plain CSR, or the signed form Apple's site asks MDM servers for. */
+function findRequest(bytes) {
+  const text = bytes.toString('utf8').trim();
+  const block = /-----BEGIN (?:NEW )?CERTIFICATE REQUEST-----([\s\S]+?)-----END/.exec(text);
+  if (block) return { der: Buffer.from(block[1], 'base64') };
+  if (bytes[0] === 0x30) return { der: bytes };
+  const list = text.includes('<plist') ? text : Buffer.from(text, 'base64').toString('utf8');
+  if (list.includes('<plist')) {
+    const { PushCertRequestCSR: csr } = parsePlist(list);
+    if (!csr) throw new Error('It is a push certificate request without a PushCertRequestCSR in it.');
+    return { der: findRequest(Buffer.isBuffer(csr) ? csr : Buffer.from(String(csr))).der, vendor: true };
+  }
+  const plain = Buffer.from(text, 'base64');
+  if (plain[0] === 0x30) return { der: plain };
+  throw new Error('It is not a certificate signing request (CSR).');
+}
+sim.actions.pushcert = (body) => {
+  let request;
+  let found;
+  try {
+    found = findRequest(Buffer.from(body, 'base64'));
+    request = readRequest(found.der);
+  } catch (err) {
+    return { problem: `The simulator cannot use this file. ${/CSR/.test(err.message) ? err.message : 'It is not a certificate signing request (CSR).'}` };
+  }
+  if (request.key.asymmetricKeyType !== 'rsa') return { problem: 'Apple gives push certificates only for RSA keys.' };
+  if (!request.signed) return { problem: 'The signature of this request does not fit its key, so Apple refuses it.' };
+  // Renewing keeps the topic, as with Apple: enrolled phones listen for it.
+  m.pushTopic ||= crypto.randomUUID();
+  const topic = `com.apple.mgmt.External.${m.pushTopic}`;
+  const certificate = makeCertificate({ subject: { uid: topic, cn: `APSP:${m.pushTopic}`, c: 'US' }, key: request.key, issuer: authority, days: 365, use: 'client' });
+  sim.receive({ id: 'pushcsr', name: 'Push certificate request', type: found.vendor ? 'Signed request (CSR)' : 'Request (CSR)', settings: { topic } });
+  sim.say('Made a push certificate', { ok: true, detail: topic });
+  if (!found.vendor) sim.say('Apple’s own site wants this request signed by an MDM vendor', { detail: 'the simulator takes it without' });
+  return { name: 'MDM_Quay_simulator_Certificate.pem', content: certificate };
 };
 sim.actions.clear = () => {
   sim.log.length = 0;
