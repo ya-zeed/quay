@@ -24,6 +24,8 @@ m.dep ||= {
   access_token: `AT_${crypto.randomBytes(24).toString('hex')}`, access_secret: `AS_${crypto.randomBytes(20).toString('hex')}`,
   access_token_expiry: new Date(Date.now() + 365 * 864e5).toISOString(),
 };
+// Apple writes the time without fractions of a second.
+m.dep.access_token_expiry = m.dep.access_token_expiry.replace(/\.\d+Z$/, 'Z');
 m.serverUuid ||= crypto.randomUUID().replace(/-/g, '').toUpperCase();
 sim.save();
 
@@ -313,8 +315,9 @@ sim.facts = {
  * encrypted for that certificate and wrapped the way a mail message is.
  */
 function tokenFile(certificate) {
-  const text = JSON.stringify(m.dep);
-  const inside = `Content-Type: text/plain;charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n-----BEGIN MESSAGE-----\r\n${text}\r\n-----END MESSAGE-----\r\n`;
+  // Plain line ends inside: servers cut this text at an empty line or after BEGIN MESSAGE, and
+  // some look for \n only.
+  const inside = `Content-Type: text/plain;charset=UTF-8\nContent-Transfer-Encoding: 7bit\n\n-----BEGIN MESSAGE-----\n${JSON.stringify(m.dep)}\n-----END MESSAGE-----\n`;
   const secret = encryptFor(certificate.raw, Buffer.from(inside), 'aes256').toString('base64').match(/.{1,76}/g).join('\r\n');
   return `Content-Type: application/pkcs7-mime; name="smime.p7m"; smime-type=enveloped-data\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename="smime.p7m"\r\nContent-Description: S/MIME Encrypted Message\r\n\r\n${secret}\r\n`;
 }
