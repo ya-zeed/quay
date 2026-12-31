@@ -31,7 +31,7 @@ export function attestation({ key, device, token }) {
  * Asks the ACME server for a certificate. `identifier` is the phone's serial number or ID.
  * Returns { cert (with its chain), key, root }.
  */
-export async function attest({ directory, device, identifier = device.serial, subject = { cn: device.serial }, trust = [] }) {
+export async function attest({ directory, device, identifier = device.serial, subject = { cn: identifier }, trust = [] }) {
   const host = new URL(directory).host;
   const roots = await call(new URL('/roots.pem', directory).href).catch(() => null);
   const trusted = [...trust, ...(roots?.status === 200 && /BEGIN CERTIFICATE/.test(roots.body) ? [roots.body.toString()] : [])];
@@ -68,8 +68,16 @@ export async function attest({ directory, device, identifier = device.serial, su
 
   const key = newKey();
   const done = (await post(challenge.url, { attObj: b64(attestation({ key, device, token: challenge.token })) })).data;
-  if (done.status !== 'valid') throw new Error(`${host} did not accept the attestation: ${done.error?.detail || done.status}. Its ACME provisioner has to trust the simulators, which Quay sets up from this phone’s tab`);
-  const final = (await post(order.data.finalize, { csr: b64(makeRequest({ subject, key })) })).data;
+  if (done.status !== 'valid') {
+    const why = done.error?.detail || done.status;
+    // step-ca gives a certificate only for the serial number or the ID that the attestation proves.
+    if (![device.serial, device.udid].includes(identifier)) throw new Error(`the profile asks for a certificate for “${identifier}” (its ClientIdentifier), and this phone can only prove its serial number, ${device.serial}, or its ID, ${device.udid}. ${host} refuses that for a real iPhone too. It said: ${why}`);
+    throw new Error(`${host} did not accept the attestation: ${why}. Its ACME provisioner has to trust the simulators, which Quay sets up from this phone’s tab`);
+  }
+  const final = (await post(order.data.finalize, { csr: b64(makeRequest({ subject, key })) }).catch((err) => {
+    if (subject.cn === identifier || !/CSR/.test(err.message)) throw err;
+    throw new Error(`${err.message}. The profile’s Subject has the name (CN) “${subject.cn}”, and step-ca wants the same value as the ClientIdentifier, “${identifier}”`);
+  })).data;
   if (!final.certificate) throw new Error(`${host} did not issue the certificate: ${final.error?.detail || final.status}`);
   const { body } = await post(final.certificate, null);
   return { cert: body, key: keyPem(key), issued: true, root: roots?.status === 200 ? roots.body.toString() : '' };

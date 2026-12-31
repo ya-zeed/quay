@@ -113,11 +113,12 @@ async function attested(payload = {}, trust = []) {
   const fill = (s) => String(s).replace(/%SerialNumber%/g, device.serial).replace(/%HardwareUUID%|%UDID%/g, device.udid);
   const flat = (payload.Subject || []).flat();
   const part = (name) => flat.find(([k]) => k === name)?.[1];
+  const identifier = payload.ClientIdentifier ? fill(payload.ClientIdentifier) : device.serial;
   const identity = await attest({
     // The provisioner set up for the simulators wins: the one in a profile trusts only Apple's attestation.
     directory: ACME_URL || payload.DirectoryURL, device, trust,
-    identifier: payload.ClientIdentifier ? fill(payload.ClientIdentifier) : device.serial,
-    subject: { cn: fill(part('CN') || device.serial), ...(part('O') ? { o: fill(part('O')) } : {}) },
+identifier,
+    subject: { cn: fill(part('CN') || identifier), ...(part('O') ? { o: fill(part('O')) } : {}) },
   });
   sim.say('Attested, and got a certificate', { ok: true, detail: new crypto.X509Certificate(identity.cert).issuer.replace(/\n/g, ', ') });
   return identity;
