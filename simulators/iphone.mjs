@@ -117,7 +117,7 @@ async function attested(payload = {}, trust = []) {
   const identity = await attest({
     // The provisioner set up for the simulators wins: the one in a profile trusts only Apple's attestation.
     directory: ACME_URL || payload.DirectoryURL, device, trust,
-identifier,
+    identifier,
     subject: { cn: fill(part('CN') || identifier), ...(part('O') ? { o: fill(part('O')) } : {}) },
   });
   sim.say('Attested, and got a certificate', { ok: true, detail: new crypto.X509Certificate(identity.cert).issuer.replace(/\n/g, ', ') });
