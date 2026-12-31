@@ -228,6 +228,11 @@ Windows). Set `DOCKER_HOST` to point it somewhere else.
     the downloads and the USB release use it, the canvas and this machine keep their
     own. A service that refers to a changed value (a database URL built from the
     password) gets the new one. **Use the canvas values** undoes the edits of a file.
+  - **One script (.sh)**: everything in one shell script, for a server that can pull the
+    images. `sh deploy-<stack>.sh` checks Docker, writes the compose file, env files and
+    configuration, pulls, starts, runs the run-once steps, waits until everything is up, and
+    shows the last lines of whatever failed. Run it again to update; the data stays. With the
+    passwords left out, its first run says which files to fill in and later runs keep them.
   - **Download the files (.zip)**: `docker-compose.yml`, the env files with secret
     values written as `__FILL_IN__`, generated files and `DEPLOY.md`. For a server
     that can pull images.

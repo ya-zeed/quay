@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { strToU8, zipSync } from 'fflate';
-import { ArrowLeft, Check, CircleAlert, Copy, Download, HardDriveDownload, Info, Package, Pencil, RotateCcw, TriangleAlert } from 'lucide-react';
+import { ArrowLeft, Check, CircleAlert, Copy, Download, FileTerminal, HardDriveDownload, Info, Package, Pencil, RotateCcw, TriangleAlert } from 'lucide-react';
 import { buildCompose } from '../../shared/compose.js';
 import { buildHandoff } from '../../shared/handoff.js';
 import { clearProductionEnv, editRootEnv, editServiceEnv } from '../../shared/envedit.js';
 import { productionEnv } from '../../shared/prodenv.js';
 import { withoutSimulators } from '../../shared/simulators.js';
+import { buildScript } from '../../shared/script.js';
 import { TAG_HINT, TAG_OK, buildRelease, defaultTag, releaseImage } from '../../shared/release.js';
 import { api } from '../api.js';
 import { useStore } from '../store.js';
@@ -190,6 +191,59 @@ function ReleasePanel({ stack, options, onBack }) {
   );
 }
 
+/** One script that does everything on a server which can pull the images. */
+function ScriptPanel({ stack, options, onBack }) {
+  const notify = useStore((s) => s.notify);
+  const [includeSecrets, setIncludeSecrets] = useState(true);
+  const { name, text, built } = useMemo(() => buildScript(stack, options, { includeSecrets }), [stack, options, includeSecrets]);
+  const errors = built.issues.filter((i) => i.level === 'error');
+  const secrets = built.envFiles.reduce((n, f) => n + f.secrets, 0) + (built.secrets?.length || 0);
+  const command = `sh ${name}`;
+  return (
+    <div className="release">
+      <div className="release-head">
+        <button type="button" className="btn" onClick={onBack}><ArrowLeft size={14} />Back to the files</button>
+        <h3>One script that runs everything</h3>
+      </div>
+      <p className="muted">
+        It holds the compose file, the env files and the configuration. On the server it writes them, pulls the images, starts the stack{built.once.length ? ', runs the run-once steps' : ''}, waits
+        until everything is up, and says what went wrong if something is not. Run it again to update.
+      </p>
+      <label className="check">
+        <input type="checkbox" checked={includeSecrets} onChange={(e) => setIncludeSecrets(e.target.checked)} />
+        <span>
+          Include the real passwords and keys
+          <small>
+            {includeSecrets
+              ? `It runs with no editing. The script then holds ${secrets} secret value${secrets === 1 ? '' : 's'} in plain text: keep it out of Git and chats.`
+              : 'The first run stops and names the files to fill in. The next runs keep what was filled in.'}
+          </small>
+        </span>
+      </label>
+      {built.once.length ? <p className="field-hint">Runs once on the server, by itself: {built.once.map((o) => `${o.task} (${o.when === 'after' ? 'after' : 'before'} ${o.service})`).join(', ')}.</p> : null}
+      {errors.map((e, i) => <p key={i} className="finding finding-error"><span className="mono">{e.service}</span> {e.message}</p>)}
+      <div className="release-download">
+        <button type="button" className="btn btn-primary" disabled={errors.length > 0} onClick={() => download(name, text, 'text/x-shellscript')}><Download size={15} />Download {name}</button>
+      </div>
+      <div className="release-steps">
+        <h4>On the server</h4>
+        <ol>
+          <li>Copy <span className="mono">{name}</span> to it.</li>
+          <li>Run it:
+            <pre className="code release-cmd">{command}</pre>
+            <button type="button" className="btn btn-small" onClick={async () => { if (await copyText(command)) notify('Copied the command.'); }}><Copy size={13} />Copy the command</button>
+          </li>
+        </ol>
+        <p className="field-hint">The server needs Docker with the compose plugin, and a login to the registry when your images are private (<span className="mono">docker login</span>).</p>
+      </div>
+      <details className="release-log">
+        <summary>Read the script</summary>
+        <pre className="code release-output" tabIndex={0}>{text}</pre>
+      </details>
+    </div>
+  );
+}
+
 export default function ExportDialog() {
   const stack = useStore((s) => s.stack);
   const closeDialog = useStore((s) => s.closeDialog);
@@ -197,7 +251,7 @@ export default function ExportDialog() {
   const setStackField = useStore((s) => s.setStackField);
   const [options, setOptions] = useState({ mode: 'production', externalizeSecrets: true, registryImages: true, logRotation: true, proxyOnly: true, envFiles: true });
   const [file, setFile] = useState('compose');
-  const [view, setView] = useState('files'); // files | release
+  const [view, setView] = useState('files'); // files | release | script
   const [copied, setCopied] = useState(false);
   const [draft, setDraft] = useState(null); // the text being edited, or null
   const [editErrors, setEditErrors] = useState([]);
@@ -366,6 +420,8 @@ export default function ExportDialog() {
         <div className="export-main">
           {view === 'release' ? (
             <ReleasePanel stack={stack} options={options} onBack={() => setView('files')} />
+          ) : view === 'script' ? (
+            <ScriptPanel stack={stack} options={options} onBack={() => setView('files')} />
           ) : (
             <>
               <div className="export-view">
@@ -421,11 +477,15 @@ export default function ExportDialog() {
               </div>
               <div className="export-actions">
                 <div className="export-action">
-                  <button type="button" className="btn" onClick={downloadBundle}><Package size={15} />Download the files (.zip)</button>
-                  <span className="muted">Small. No images, secret values blanked. For a server that can pull images.</span>
+                  <button type="button" className="btn btn-primary" disabled={!production} onClick={() => setView('script')}><FileTerminal size={15} />One script (.sh)…</button>
+                  <span className="muted">Runs everything with one command. For a server that can pull images.</span>
                 </div>
                 <div className="export-action">
-                  <button type="button" className="btn btn-primary" disabled={!production} onClick={() => setView('release')}><HardDriveDownload size={15} />Build a USB release…</button>
+                  <button type="button" className="btn" onClick={downloadBundle}><Package size={15} />Download the files (.zip)</button>
+                  <span className="muted">The same files, to start by hand. Secret values are blanked.</span>
+                </div>
+                <div className="export-action">
+                  <button type="button" className="btn" disabled={!production} onClick={() => setView('release')}><HardDriveDownload size={15} />Build a USB release…</button>
                   <span className="muted">Everything in one file, images included. For a server without internet.</span>
                 </div>
               </div>

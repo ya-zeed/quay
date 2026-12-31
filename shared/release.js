@@ -159,6 +159,10 @@ function notes(stack, tag, built, images, includeSecrets, imagesBytes) {
   return lines.join('\n');
 }
 
+/** The .env next to the compose file, with its values or with each marked as missing. */
+export const rootEnvText = (built, includeSecrets) => (includeSecrets ? built.env
+  : built.envExample.replace(/^([A-Za-z_][A-Za-z0-9_]*)=$/gm, `$1=${FILL_IN}`).replace(/^# Copy to \.env and fill in.*$/m, `# Replace every ${FILL_IN} with the real value before installing.`));
+
 /**
  * The text files of a release. `images` is [{ service, ref, from, id, arch, bytes }], known
  * once the images are tagged; without it the files are still complete enough to preview.
@@ -170,10 +174,7 @@ export function buildRelease(canvas, { tag, includeSecrets = true, images = [], 
   const folder = `${stack.name || 'stack'}-${tag}`;
   const files = [{ name: 'docker-compose.yml', text: built.yaml }];
   for (const f of built.envFiles) files.push({ name: f.name, text: includeSecrets ? f.text : f.blanked, mode: 0o600 });
-  if (built.env) {
-    const blank = built.envExample.replace(/^([A-Za-z_][A-Za-z0-9_]*)=$/gm, `$1=${FILL_IN}`).replace(/^# Copy to \.env and fill in.*$/m, `# Replace every ${FILL_IN} with the real value before installing.`);
-    files.push({ name: '.env', text: includeSecrets ? built.env : blank, mode: 0o600 });
-  }
+  if (built.env) files.push({ name: '.env', text: rootEnvText(built, includeSecrets), mode: 0o600 });
   for (const f of built.extraFiles) files.push({ name: f.name, text: f.text });
   files.push({ name: 'install.sh', text: installScript(stack, tag, built.once.length > 0), mode: 0o755 });
   const list = images.length ? images : stack.services.map((s) => ({ service: s.id, ref: o.imageOverrides[s.id], from: '' }));

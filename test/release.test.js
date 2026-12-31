@@ -212,3 +212,46 @@ test('an env file edited for production changes production only, and references 
   assert.match(editServiceEnv(stack, 'postgres', 'A=1\nA=2\n', options).errors[0].message, /already set on line 1/);
   assert.match(editServiceEnv(stack, 'postgres', '1A=1\n', options).errors[0].message, /not a valid name/);
 });
+
+test('the one script holds every file, and is valid shell', async () => {
+  const { execFileSync, spawnSync } = await import('node:child_process');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { buildScript } = await import('../shared/script.js');
+  const stack = starterStack();
+  stack.services.push(createService('iphone'));
+  const api = stack.services.find((s) => s.id === 'api-1');
+  api.once = [{ name: 'seed', when: 'after', command: "echo 'QUAY_END'\nnpm run seed" }];
+  api.volumes.push({ type: 'bind', source: './certs', target: '/certs', readOnly: true });
+  const full = buildScript(stack, { registryImages: true });
+  assert.equal(full.name, `deploy-${stack.name}.sh`);
+  assert.match(full.text, /need '\.\/certs' 'api-1'/);
+  assert.match(full.text, /once='api-1-seed'/);
+  assert.ok(!full.text.includes('quay-sim') && !full.text.includes(FILL_IN + '\n'));
+  const bare = buildScript(stack, { registryImages: true }, { includeSecrets: false });
+  assert.ok(!/change-me/.test(bare.text));
+
+  // Runs against a Docker that only says yes, up to the files it writes.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'quay-script-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'docker'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const env = { ...process.env, PATH: `${dir}:${process.env.PATH}` };
+    const run = (script) => { fs.writeFileSync(path.join(dir, 's.sh'), script); return spawnSync('sh', [path.join(dir, 's.sh')], { env, encoding: 'utf8' }); };
+    execFileSync('sh', ['-n', '-c', full.text]);
+    const first = run(bare.text);
+    assert.equal(first.status, 1);
+    assert.match(first.stdout, /env\/postgres\.env/);
+    const at = path.join(dir, stack.name);
+    assert.equal(fs.readFileSync(path.join(at, 'docker-compose.yml'), 'utf8'), bare.built.yaml);
+    assert.equal(fs.statSync(path.join(at, 'env/postgres.env')).mode & 0o777, 0o600);
+    // What was filled in on the server survives the next run.
+    const pg = path.join(at, 'env/postgres.env');
+    fs.writeFileSync(pg, fs.readFileSync(pg, 'utf8').replace(`POSTGRES_PASSWORD=${FILL_IN}`, "POSTGRES_PASSWORD='a=b $c'"));
+    run(bare.text);
+    assert.match(fs.readFileSync(pg, 'utf8'), /^POSTGRES_PASSWORD='a=b \$c'$/m);
+    assert.match(run(full.text).stderr, /\.\/certs {3}\(for api-1\)/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
