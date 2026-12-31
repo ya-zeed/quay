@@ -309,7 +309,7 @@ async function enrol() {
     dep: /Apple’s device assignment/.test(found.what), token: crypto.randomBytes(32).toString('hex'), magic: crypto.randomUUID().toUpperCase(), done: false,
   };
   const e = m.enrolment;
-  const hello = await checkIn({ MessageType: 'Authenticate', Topic: e.topic, SerialNumber: device.serial, Model: device.model, ModelName: 'iPhone', ProductName: device.model, DeviceName: device.name, OSVersion: device.os, BuildVersion: device.build, IMEI: device.imei });
+  const hello = await checkIn({ MessageType: 'Authenticate', Topic: e.topic, SerialNumber: device.serial, Model: device.model, ModelName: 'iPhone', ProductName: device.model, DeviceName: device.name, OSVersion: device.os, BuildVersion: device.build, IMEI: device.imei, MEID: device.imei.slice(0, 14) });
   if (!answered('Authenticate', hello)) throw new Error(`The server refused the phone with ${hello.status}. ${snippet(hello.body)}`.trim());
   const second = await checkIn({ MessageType: 'TokenUpdate', Topic: e.topic, Token: Buffer.from(e.token, 'hex'), PushMagic: e.magic, UnlockToken: crypto.randomBytes(16), AwaitingConfiguration: false });
   if (!answered('TokenUpdate', second)) throw new Error(`The server refused the phone’s push token with ${second.status}. ${snippet(second.body)}`.trim());
@@ -344,13 +344,18 @@ const failed = (code, domain, text) => ({ Status: 'Error', ErrorChain: [{ ErrorC
 const INFO = () => ({
   UDID: device.udid, SerialNumber: device.serial, DeviceName: m.name || device.name, Model: device.model, ModelName: 'iPhone', ModelNumber: 'MYMG3', ProductName: device.model, OSVersion: device.os, BuildVersion: device.build,
   IMEI: device.imei, DeviceCapacity: 256, AvailableDeviceCapacity: 201.5, BatteryLevel: 0.82, CellularTechnology: 1, IsSupervised: true, IsMultiUser: false, IsRoaming: false, IsActivationLockEnabled: false, IsCloudBackupEnabled: false, IsDeviceLocatorServiceEnabled: false, IsMDMLostModeEnabled: Boolean(m.lost), IsNetworkTethered: false,
-  DataRoamingEnabled: false, VoiceRoamingEnabled: false, PersonalHotspotEnabled: false, AwaitingConfiguration: false, iTunesStoreAccountIsActive: false, WiFiMAC: device.wifi, BluetoothMAC: device.bluetooth, ModemFirmwareVersion: '1.0', TimeZone: 'Asia/Riyadh',
+  // Since iOS 12 an iPhone gives the details of its SIM lines in a list, one entry for each slot.
+  ServiceSubscriptions: [{ Slot: 'CTSubscriptionSlotOne', Label: 'Primary', LabelID: '00000000-0000-0000-0000-000000000001', IMEI: device.imei, MEID: device.imei.slice(0, 14), EID: `8904903200000000000000${device.imei.slice(-10)}`, ICCID: '8996600000000000000', PhoneNumber: '+966500000000', CurrentCarrierNetwork: 'Simulated', CurrentMCC: '420', CurrentMNC: '01', IsDataPreferred: true, IsVoicePreferred: true, IsRoaming: false, CarrierSettingsVersion: '1.0' }],
+  MEID: device.imei.slice(0, 14), EID: `8904903200000000000000${device.imei.slice(-10)}`, SupplementalBuildVersion: device.build, SoftwareUpdateDeviceID: device.model, ModemFirmwareVersion: '1.0', SIMCarrierNetwork: 'Simulated', CurrentCarrierNetwork: 'Simulated', PhoneNumber: '+966500000000', ICCID: '8996600000000000000', DiagnosticSubmissionEnabled: false, AppAnalyticsEnabled: false, IsDoNotDisturbInEffect: false, EASDeviceIdentifier: device.serial, OrganizationInfo: {}, MDMOptions: {}, Languages: ['en'], Locales: ['en_SA'], DeviceID: device.udid,
+  DataRoamingEnabled: false, VoiceRoamingEnabled: false, PersonalHotspotEnabled: false, AwaitingConfiguration: false, iTunesStoreAccountIsActive: false, WiFiMAC: device.wifi, BluetoothMAC: device.bluetooth, TimeZone: 'Asia/Riyadh',
 });
 
 const COMMANDS = {
   DeviceInformation(c) {
     const all = INFO();
     const asked = Array.isArray(c.Queries) && c.Queries.length ? c.Queries : Object.keys(all);
+    const unknown = asked.filter((q) => !(q in all));
+    if (unknown.length) sim.say('Left out details this simulator does not have', { detail: unknown.join(', ') });
     return { QueryResponses: Object.fromEntries(asked.filter((q) => q in all).map((q) => [q, all[q]])) };
   },
   SecurityInfo: () => ({ SecurityInfo: { HardwareEncryptionCaps: 3, PasscodePresent: !m.passcodeCleared, PasscodeCompliant: true, PasscodeCompliantWithProfiles: true, PasscodeLockGracePeriod: 0, PasscodeLockGracePeriodEnforced: 0, ManagementStatus: { EnrolledViaDEP: Boolean(m.enrolment.dep), IsUserEnrollment: false, UserApprovedEnrollment: true } } }),
@@ -461,7 +466,7 @@ async function declarations() {
   }
   for (const r of sim.received.filter((x) => x.id.startsWith('ddm:') && !keep.has(x.id))) sim.forget(r.id);
   latest();
-  await ask('status', { StatusItems: { management: { declarations: report }, device: { identifier: { 'serial-number': device.serial, udid: device.udid } } }, Errors: [] });
+  await ask('status', { StatusItems: { management: { declarations: report }, device: { identifier: { 'serial-number': device.serial, udid: device.udid }, model: { family: 'iPhone', identifier: device.model, 'marketing-name': device.name, number: 'MYMG3' }, 'operating-system': { family: 'iOS', version: device.os, 'build-version': device.build, 'marketing-name': `iOS ${device.os}`, supplemental: { 'build-version': device.build, 'extra-version': '' } }, power: { 'battery-health': 'normal' } } }, Errors: [] });
 }
 
 /** Asks the server for commands and answers each, until it has no more. */
