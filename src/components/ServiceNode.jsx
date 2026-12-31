@@ -27,7 +27,7 @@ function sourceLine(svc) {
   return src.image || 'no image set';
 }
 
-const SHORT = { enrolled: 'enrolled', push: 'push', settings: 'settings', answers: 'answers', delivered: 'phone' };
+const SHORT = { enrolled: 'enrolled', push: 'push', settings: 'settings', answers: 'answers', agent: 'agent', delivered: 'phone' };
 
 /** The simulator's own questions, answered in one row of lights. */
 function SimLights({ checks }) {

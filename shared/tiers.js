@@ -56,7 +56,7 @@ export function tierLayout(services) {
 }
 
 // Each phone next to the server it talks to, so the lines between them stay short.
-const LANE_ORDER = ['iphone', 'apple-server', 'samsung', 'google-server'];
+const LANE_ORDER = ['iphone', 'apple-server', 'samsung', 'google-server', 'windows'];
 const isInLane = (s) => tierOf(s) === SIM_LANE.id;
 
 /** Lines the simulators up in rows under everything else. */

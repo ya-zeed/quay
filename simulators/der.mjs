@@ -102,7 +102,7 @@ const name = (parts) => seq(...Object.entries(parts).map(([k, v]) => set(seq(oid
 const ext = (id, critical, value) => seq(oid(id), ...(critical ? [bool(true)] : []), octet(value));
 const sha1 = (b) => crypto.createHash('sha1').update(b).digest();
 
-export const newKey = () => crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
+export const newKey = (bits = 2048) => crypto.generateKeyPairSync('rsa', { modulusLength: bits }).privateKey;
 export const keyPem = (key) => key.export({ type: 'pkcs8', format: 'pem' });
 const spkiOf = (key) => (key.type === 'public' ? key : crypto.createPublicKey(key)).export({ type: 'spki', format: 'der' });
 

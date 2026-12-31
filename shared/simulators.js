@@ -9,7 +9,7 @@ import { expand, nanoCa, setNanoCa } from './manage.js';
 
 export const SIM_IMAGE = 'node:22-alpine';
 export const SIM_DIR = '/quay-sim';
-const PROGRAM = { 'apple-server': 'apple', 'google-server': 'google', iphone: 'iphone', samsung: 'samsung' };
+const PROGRAM = { 'apple-server': 'apple', 'google-server': 'google', iphone: 'iphone', samsung: 'samsung', windows: 'windows' };
 export const SIM_KINDS = Object.keys(PROGRAM);
 export const isSimulator = (svc) => Object.hasOwn(PROGRAM, svc?.kind || '');
 export const simCommand = (kind) => `node ${SIM_DIR}/main.mjs ${PROGRAM[kind]}`;
@@ -31,6 +31,13 @@ export const SIM_SETTINGS = {
   'apple-server': [{ key: 'VPP_NOTIFY_URL', label: 'Send VPP notifications to', placeholder: 'http://api-1:3000/vpp/notifications', hint: 'Optional. Needed when your server registers its public address: the simulator never sends anything outside this machine’s Docker network by itself.' }],
   'google-server': [{ key: 'PUBSUB_PUSH_URL', label: 'Send status reports to', placeholder: 'http://api-1:3000/google/notifications', hint: 'Optional. The address in your server that Pub/Sub pushes device notifications to.' }],
   iphone: [{ key: 'ENROLL_CERT_HEADER', label: 'Certificate header', placeholder: 'x-client-cert', hint: 'Optional. The phone shows its certificate when it connects (mTLS). When your server reads it from a header that a proxy sets instead, name that header.' }, { key: 'ENROLL_URL', label: 'Enrolment profile address', placeholder: 'http://api-1:3000/enroll', hint: 'Optional. The phone downloads this profile first and follows it, SCEP included. Left empty, it enrols straight in the linked NanoMDM.' }],
+  windows: [
+    { key: 'SERVER_URL', label: 'Server inside Docker', placeholder: 'http://api-1:3000', hint: 'Filled in by the link above. The public address in the enrolment link then leads to this service, so nothing leaves this machine.' },
+    { key: 'CERT_HEADER', label: 'Certificate header', placeholder: 'x-ssl-client-cert', hint: 'The PC shows its certificate over TLS. When your server reads it from a header that a proxy sets, name that header.' },
+    { key: 'BROKER_URL', label: 'Broker inside Docker', placeholder: 'mqtt://mqtt:1883', hint: 'Where the agent finds the MQTT broker, in place of the public address your server gives it.' },
+    { key: 'SIGN_IN_USER', label: 'Test account', placeholder: 'test@example.com', hint: 'Only when enrolling needs a sign-in, such as Keycloak. The PC fills the sign-in page with this account.' },
+    { key: 'SIGN_IN_PASSWORD', label: 'Its password', placeholder: '', hint: 'Use an account made for testing.' },
+  ],
   samsung: [{ key: 'ENROLLMENT_TOKEN', label: 'Enrolment token', placeholder: 'the newest one', hint: 'Optional. Left empty, the phone uses the newest token your server creates.' }],
 };
 
@@ -62,6 +69,12 @@ function fill(svc, key, value, secret = false) {
   else if (!entry.value) Object.assign(entry, { value, secret });
 }
 
+/** Where a web service answers inside Docker: its first port, encrypted when it looks that way. */
+function httpAddress(svc) {
+  const port = (svc.ports || []).find((p) => p.container && (p.protocol || 'tcp') === 'tcp')?.container || svc.env.find((e) => e.key === 'PORT')?.value || '80';
+  const secure = /443$/.test(String(port)) || svc.env.some((e) => e.key === 'HTTPS_ENABLED' && e.value === 'true');
+  return `${secure ? 'https' : 'http'}://${svc.id}:${port}`;
+}
 const nanoAddress = (nano) => `http://${nano.id}:${flag(nano, 'listen').split(':').pop() || '9000'}`;
 const stepPort = (step) => (step.env.find((e) => e.key === 'DOCKER_STEPCA_INIT_ADDRESS')?.value || '').split(':').pop() || '9000';
 const networksOf = (svc) => {
@@ -133,6 +146,17 @@ export function withSimulators(canvas) {
     if (google) fill(phone, 'GOOGLE_URL', `http://${google.id}:8080`);
   }
 
+  for (const pc of of('windows')) {
+    const server = others.find((s) => dependsOn(pc, s.id) && s.kind !== 'mqtt');
+    if (server) {
+      const at = httpAddress(server);
+      fill(pc, 'SERVER_URL', at);
+      if (/^http:/.test(at)) fill(pc, 'CERT_HEADER', server.env.find((e) => e.key === 'MTLS_CLIENT_CERT_HEADER')?.value);
+    }
+    const broker = others.find((s) => s.kind === 'mqtt' && (dependsOn(pc, s.id) || (server && dependsOn(server, s.id))));
+    if (broker) fill(pc, 'BROKER_URL', broker.mqtt?.plain === false ? `mqtts://${broker.id}:8883` : `mqtt://${broker.id}:1883`);
+  }
+
   for (const svc of others) {
     // A phone signs in to NanoMDM with a certificate of the simulators' authority, unless it
     // attests: then its certificate comes from your step-ca, which NanoMDM trusts already.
@@ -198,11 +222,17 @@ export function linkNewSimulator(stack, id) {
     link(added, first('nanomdm'));
     link(added, first('apple-server'));
   } else if (added.kind === 'samsung') link(added, first('google-server'));
+  else if (added.kind === 'windows') link(added, stack.services.find(isWindowsServer));
   else if (added.kind === 'apple-server') all('iphone').filter((p) => !all('apple-server').some((a) => dependsOn(p, a.id))).forEach((p) => link(p, added));
-  else all('samsung').filter((p) => !all('google-server').some((g) => dependsOn(p, g.id))).forEach((p) => link(p, added));
+  else if (added.kind === 'google-server') all('samsung').filter((p) => !all('google-server').some((g) => dependsOn(p, g.id))).forEach((p) => link(p, added));
 }
 
 const APPS = new Set(['nestjs', 'node', 'php', 'custom']);
+/** Variables only a server for Windows devices has. */
+const WINDOWS_SERVER = /^(MTLS_CLIENT_CERT_HEADER|SYNCML_[A-Z_]+|MDM_MANAGEMENT_URL)$/;
+const isWindowsServer = (s) => APPS.has(s.kind) && s.env.some((e) => WINDOWS_SERVER.test(e.key));
+/** What a simulated PC can enrol in, the likeliest first. */
+export const windowsServers = (stack) => stack.services.filter((s) => ['nestjs', 'node', 'php', 'custom', 'nginx', 'proxy'].includes(s.kind)).sort((a, b) => isWindowsServer(b) - isWindowsServer(a));
 /** The services that can be sent to a simulated server, the likeliest first. */
 export function simulatorClients(stack, sim) {
   if (sim.kind === 'apple-server') return [...stack.services.filter((s) => s.kind === 'nanomdm'), ...stack.services.filter((s) => APPS.has(s.kind))];

@@ -34,6 +34,7 @@ import { runProbe } from './probes.js';
 import { clearOldReleases, prepareRelease, sendRelease } from './release.js';
 import { onceServiceName, onceTasks } from '../shared/once.js';
 import { attachTerminal } from './terminal.js';
+import { watchTraffic } from './traffic.js';
 import { createStackStore, newStackId, StackError } from './stacks.js';
 import { createLibrary } from './library.js';
 import { loadSimulators } from './simulators.js';
@@ -291,6 +292,25 @@ app.post('/api/containers/:id/manage/:kind', wrap(async (req, res) => {
 
 app.get('/api/containers/:id/inspect', wrap(async (req, res) => {
   res.json(await inspectContainer(req.params.id));
+}));
+
+// Live traffic, one JSON object a line. A POST, so a broker password never sits in an address.
+app.post('/api/containers/:id/traffic', wrap(async (req, res) => {
+  const { kind, username = '', password = '', tls = false } = req.body || {};
+  if (![username, password].every((v) => typeof v === 'string' && v.length <= 1024)) throw Object.assign(new Error('That login is not usable.'), { statusCode: 400 });
+  let stop = () => {};
+  let closed = false;
+  res.on('close', () => { closed = true; stop(); });
+  const send = (event) => {
+    // A page that cannot keep up misses events instead of filling this server's memory.
+    if (closed || res.writableLength > 8e6) return;
+    if (!res.headersSent) res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
+    res.write(`${JSON.stringify(event)}\n`);
+  };
+  stop = await watchTraffic(req.params.id, kind, { username, password, tls: tls === true }, send, (why) => { send({ kind: 'state', state: 'ended', why }); res.end(); });
+  if (closed) stop();
+  const beat = setInterval(() => send({ kind: 'beat' }), 20000);
+  res.on('close', () => clearInterval(beat));
 }));
 
 app.post('/api/containers/:id/:action', wrap(async (req, res) => {

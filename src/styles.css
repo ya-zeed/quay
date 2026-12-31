@@ -830,3 +830,48 @@ button.chip { background: transparent; font-size: inherit; }
 .sim-steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; color: var(--ink-2); }
 .sim-steps p { margin-bottom: 7px; }
 .btn.is-disabled { opacity: 0.45; pointer-events: none; }
+
+.sim-link { display: flex; gap: 8px; }
+.sim-link .input { flex: 1; min-width: 0; }
+
+/* ---- traffic ---- */
+.traffic-bar { display: flex; align-items: center; gap: 12px; font-size: 13px; }
+.traffic-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.traffic-login { display: flex; flex-direction: column; gap: 8px; }
+.traffic-own { display: flex; gap: 8px; }
+.traffic-own .input { flex: 1; min-width: 0; }
+.traffic-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.traffic-title h3 { display: flex; align-items: baseline; gap: 9px; min-width: 0; }
+.traffic-title h3 em { font-style: normal; font-size: 12.5px; font-weight: 500; color: var(--ink-3); }
+.traffic-title h3 .link-btn { font-size: 12.5px; font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.traffic-title select { width: auto; font-size: 12.5px; }
+.traffic-groups { max-height: 260px; overflow: auto; border: 1px solid var(--rail-soft); border-radius: 8px; background: var(--water); }
+.traffic-groups li + li { border-top: 1px solid var(--rail-soft); }
+.traffic-groups button { width: 100%; display: flex; align-items: center; gap: 12px; padding: 7px 11px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.traffic-groups button:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
+.traffic-groups button.is-on { background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.traffic-main { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 13px; }
+.traffic-main > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.traffic-main strong { font-weight: 600; font-size: 12.5px; }
+.traffic-main em { font-style: normal; font-size: 12px; color: var(--ink-3); }
+.traffic-tags { display: flex; align-items: center; gap: 9px; font-size: 12px; white-space: nowrap; }
+.traffic-tags i { font-style: normal; color: var(--ink-3); }
+.traffic-tags b { font-weight: 600; color: var(--tone, var(--ink-2)); }
+.traffic-list { display: flex; flex-direction: column; border: 1px solid var(--rail-soft); border-radius: 8px; background: var(--water); overflow: hidden; }
+.traffic-list > .muted { padding: 10px 12px; }
+.traffic-row + .traffic-row { border-top: 1px solid var(--rail-soft); }
+.traffic-row > summary, .traffic-client { display: flex; align-items: flex-start; gap: 11px; padding: 7px 11px; }
+.traffic-row > summary { cursor: pointer; list-style: none; }
+.traffic-row > summary::-webkit-details-marker { display: none; }
+.traffic-row > summary:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.traffic-row time { font-family: var(--font-mono); font-size: 12px; line-height: 1.6; color: var(--ink-3); }
+.traffic-client .lamp { width: 7px; height: 7px; animation: none; }
+.traffic-body { padding: 4px 12px 12px; display: flex; flex-direction: column; gap: 6px; }
+.traffic-body pre { margin: 0; max-height: 380px; overflow: auto; padding: 10px 12px; border-radius: 6px; background: var(--water-deep); font-family: var(--font-mono); font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.traffic-body h4 { margin: 6px 0 0; font-size: 12.5px; color: var(--ink-2); }
+.traffic-body p { margin: 0; font-size: 12.5px; }
+.traffic-path { overflow-wrap: anywhere; }
+.traffic-body dl { margin: 0; display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.traffic-body dl > div { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: 10px; }
+.traffic-body dt { color: var(--ink-3); overflow-wrap: anywhere; }
+.traffic-body dd { margin: 0; overflow-wrap: anywhere; }

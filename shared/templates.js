@@ -40,6 +40,7 @@ export const KINDS = {
   'google-server': { label: 'Google server', group: 'Simulators', hint: 'Stands in for Android management and FCM', color: '#6FA8F5', web: null, match: null },
   iphone: { label: 'iPhone', group: 'Simulators', hint: 'Enrols, receives settings and answers', color: '#D5DDE8', web: null, match: null },
   samsung: { label: 'Samsung', group: 'Simulators', hint: 'Enrols, receives settings and answers', color: '#8FA3FF', web: null, match: null },
+  windows: { label: 'Windows PC', group: 'Simulators', hint: 'Enrols from a link, receives and answers', color: '#4CC2FF', web: null, match: null },
   custom: { label: 'Service', group: 'Other', hint: 'Set the image yourself', color: '#5CC8E8', match: null },
 };
 
@@ -323,6 +324,7 @@ const TEMPLATES = {
   'google-server': (id) => simulator('google-server', id, 8181),
   iphone: (id) => simulator('iphone', id),
   samsung: (id) => simulator('samsung', id),
+  windows: (id) => simulator('windows', id),
   custom: () => ({}),
 };
 

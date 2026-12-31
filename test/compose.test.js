@@ -376,7 +376,7 @@ test('every ready-made service has what it needs and none collides with another'
     const svc = avoidPortClashes(createService(kind, stack.services.map((s) => s.id)), stack.services);
     stack.services.push(svc);
     // The simulated phones only call out, as real ones do.
-    if (!['iphone', 'samsung'].includes(kind)) assert.ok(svc.ports.length, `${kind} publishes a port`);
+    if (!['iphone', 'samsung', 'windows'].includes(kind)) assert.ok(svc.ports.length, `${kind} publishes a port`);
     assert.ok(svc.healthcheck || svc.probes.length, `${kind} has a health check or an outside check`);
     // An image-based template must be recognised again when it is imported from Docker.
     // Simulators run on a plain Node image, so their start command tells them apart.

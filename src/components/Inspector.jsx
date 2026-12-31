@@ -13,6 +13,8 @@ import MetricsCharts from './MetricsCharts.jsx';
 import ErrorBoundary from './ErrorBoundary.jsx';
 import ManagePanel from './ManagePanel.jsx';
 import SimulatorPanel from './SimulatorPanel.jsx';
+import TrafficPanel from './TrafficPanel.jsx';
+import { hasTraffic } from '../../shared/traffic.js';
 import { isSimulator } from '../../shared/simulators.js';
 import { canManage } from '../../shared/manage.js';
 import { ONCE_NAME, onceServiceName } from '../../shared/once.js';
@@ -91,6 +93,7 @@ const tabsFor = (svc) => [
   ['overview', 'Overview'],
   ['variables', 'Variables'],
   ...(canManage(svc.kind) ? [['manage', 'Manage']] : []),
+  ...(hasTraffic(svc.kind) ? [['traffic', 'Traffic']] : []),
   ['settings', 'Settings'],
   ['logs', 'Logs'],
   ['terminal', 'Terminal'],
@@ -867,6 +870,7 @@ export default function Inspector() {
         {shown === 'variables' ? <Variables svc={svc} /> : null}
         {shown === 'manage' ? <ManagePanel key={`${svc.id}:${container?.id || 'none'}`} svc={svc} container={container} /> : null}
         {shown === 'settings' ? <Settings svc={svc} /> : null}
+        {shown === 'traffic' ? <TrafficPanel key={`${svc.id}:${container?.id || 'none'}`} svc={svc} container={container} /> : null}
         {shown === 'logs' ? <LogsPanel key={container?.id || 'none'} serviceId={svc.id} container={container} /> : null}
         {shown === 'terminal' ? (
           <Suspense fallback={<div className="pane"><p className="empty">Loading the terminal…</p></div>}>

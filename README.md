@@ -138,8 +138,13 @@ Windows). Set `DOCKER_HOST` to point it somewhere else.
     canvas, or add the keys for NestJS Observe (a hosted service: telemetry leaves
     your servers).
 - **Simulators** (Add service → Simulators): an Apple server, a Google server, an
-  iPhone and a Samsung, to see whether your settings arrive and whether your server
+  iPhone, a Samsung and a Windows PC, to see whether your settings arrive and whether your server
   gets data back. See [Simulators](#simulators).
+- **Traffic tab** (MQTT and MinIO): what goes through, live. For a broker, every topic with
+  its messages, and clients coming and going; search by text or by a filter such as
+  `mdm/+/+/cmd`. For MinIO, every request with its bucket, file, status, size, time and the
+  service it came from. It goes on while you use other tabs, and nothing is saved. The
+  broker shows only the topics the login may read, and MinIO does not show file contents.
 - **SigNoz**: Add service → SigNoz walks through generating SigNoz's compose file with
   its own tool (Foundry) and importing it. Import takes the folder the file is in, so
   the configuration files it mounts are found, and adds its services next to yours.
@@ -259,6 +264,7 @@ yes, no or not yet for each, and lists what arrived and the conversation.
 | Google server | Service-account sign-in, the Android Management API (policies, enrolment tokens, devices, commands) and Firebase messages (FCM v1). |
 | iPhone | Enrols in NanoMDM or from an enrolment profile (SCEP included), waits for a push, takes profiles, apps, commands and declarations, and answers. |
 | Samsung | Enrols with an Android Management enrolment token, applies the policy, carries out commands, receives Firebase messages, and reports back. |
+| Windows PC | Enrols from an `ms-device-enrollment:` link (MS-MDE2, sign-in page included), checks in over OMA-DM with its certificate, keeps settings, downloads and checks packages, and answers. Plays the server's own agent too, once it is installed, over long-polling or MQTT. |
 
 1. Add the simulators. The phones are linked to their servers, and the iPhone to NanoMDM.
 2. In the Apple or Google simulator's tab, press **Send it here** next to NanoMDM or
@@ -310,6 +316,12 @@ Good to know:
 - **A server that shows a sign-in page before it gives the profile**: the iPhone's tab offers
   to open that page in your browser. Sign in there, then give the downloaded `.mobileconfig`
   to the phone.
+- **The Windows PC** is linked to the service that has the variables of a Windows MDM server,
+  or to the one you pick in its tab. Paste an enrolment link there. The public address in
+  the link then leads to that service, and the agent's broker to the MQTT broker the
+  service uses, so your settings stay as they are. It checks in every minute instead of
+  every 8 hours. Installs only download and check the package; nothing is run. The agent
+  part speaks one agent's language, and other servers may have a different agent or none.
 - A backend outside Docker can call the simulators directly: Apple's DEP API at
   `http://localhost:8180`, Google at `http://localhost:8181`.
 - Not covered: Pub/Sub over gRPC (the Google simulator can push notifications to an

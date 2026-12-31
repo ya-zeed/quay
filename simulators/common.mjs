@@ -159,7 +159,7 @@ const CERT_ERROR = /CERT|SELF_SIGNED|UNABLE_TO|ERR_TLS|ALTNAME/;
  * One HTTP request. A certificate a real phone would refuse does not stop the test: the
  * request goes through and `untrusted` says what was wrong with it.
  */
-export async function call(url, { method = 'GET', headers = {}, body, identity, trust = [], timeout = 15000, hops = 0, insecure = false } = {}) {
+export async function call(url, { method = 'GET', headers = {}, body, identity, trust = [], timeout = 15000, hops = 0, insecure = false, follow = true, sink } = {}) {
   let target;
   try {
     target = new URL(url);
@@ -179,17 +179,19 @@ export async function call(url, { method = 'GET', headers = {}, body, identity, 
   try {
     const answer = await new Promise((resolve, reject) => {
       const req = (secure ? https : http).request(target, options, (res) => {
+        // `sink` takes a large answer piece by piece instead of keeping it.
+        if (sink && res.statusCode === 200) { res.on('data', sink); res.on('end', () => resolve({ status: 200, headers: res.headers, body: Buffer.alloc(0) })); res.on('error', reject); return; }
         readBody(res).then((data) => resolve({ status: res.statusCode, headers: res.headers, body: data }), reject);
       });
       req.on('timeout', () => req.destroy(new Error(`${target.host} did not answer within ${timeout / 1000} seconds.`)));
       req.on('error', reject);
       req.end(body);
     });
-    if ([301, 302, 303, 307, 308].includes(answer.status) && answer.headers.location && hops < 5) {
+    if (follow && [301, 302, 303, 307, 308].includes(answer.status) && answer.headers.location && hops < 5) {
       const next = new URL(answer.headers.location, target);
       const to = withoutTokens(next);
       try {
-        return { redirected: to, ...(await call(next.href, { method: answer.status === 303 ? 'GET' : method, headers, body: answer.status === 303 ? undefined : body, identity, trust, timeout, hops: hops + 1, insecure })) };
+        return { redirected: to, ...(await call(next.href, { method: answer.status === 303 ? 'GET' : method, headers, body: answer.status === 303 ? undefined : body, identity, trust, timeout, hops: hops + 1, insecure, sink })) };
       } catch (err) {
         throw Object.assign(new Error(`${target.host} answered, and sent the phone on to ${to}. ${err.message}`), { redirected: to });
       }
@@ -197,14 +199,14 @@ export async function call(url, { method = 'GET', headers = {}, body, identity, 
     return { ...answer, url: asked };
   } catch (err) {
     if (secure && !insecure && CERT_ERROR.test(err.code || '')) {
-      return { ...(await call(url, { method, headers, body, identity, trust, timeout, hops, insecure: true })), untrusted: err.message };
+      return { ...(await call(url, { method, headers, body, identity, trust, timeout, hops, insecure: true, follow, sink })), untrusted: err.message };
     }
     const port = target.port || (secure ? '443' : '80');
     const local = THIS_MACHINE.test(target.hostname);
     if (local && LOCAL_PORTS.has(port) && (['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT', 'ENOTFOUND'].includes(err.code) || /did not answer within/.test(err.message))) {
       moved.set(target.host, LOCAL_PORTS.get(port));
       console.log(`${target.host} does not answer from here. Port ${port} of this machine is ${LOCAL_PORTS.get(port)}, so that is used.`);
-      return call(target.href, { method, headers, body, identity, trust, timeout, hops, insecure });
+      return call(target.href, { method, headers, body, identity, trust, timeout, hops, insecure, follow, sink });
     }
     if (err.code === 'ECONNREFUSED') throw new Error(`Nothing is listening at ${target.host}.${local && process.env.LOCAL_PORTS !== undefined ? ` No service on the canvas publishes port ${port}.` : ''}`);
     if (err.code === 'ENOTFOUND' || err.code === 'EAI_AGAIN') throw new Error(`There is no server called ${target.hostname} on this network.`);

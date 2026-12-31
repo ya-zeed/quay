@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useReactFlow } from '@xyflow/react';
 import {
-  ArrowLeft, Check, ChevronRight, Columns3, Copy, CopyPlus, KeyRound, Download, ExternalLink, FileDown, HardDrive, LayoutGrid, Maximize, Play, Plus, Redo2, Rocket,
+  Activity, ArrowLeft, Check, ChevronRight, Columns3, Copy, CopyPlus, KeyRound, Download, ExternalLink, FileDown, HardDrive, LayoutGrid, Maximize, Play, Plus, Redo2, Rocket,
   RotateCw, ScrollText, Settings2, SlidersHorizontal, Square, SquareTerminal, Trash2, Undo2, Unlink, PanelRight, BookmarkPlus } from 'lucide-react';
 import { KINDS } from '../../shared/templates.js';
 import { isUp, statusOf } from '../../shared/runtime.js';
 import { TIERS, tierOf } from '../../shared/tiers.js';
 import { isSimulator } from '../../shared/simulators.js';
+import { hasTraffic } from '../../shared/traffic.js';
 import { canManage } from '../../shared/manage.js';
 import { useStore } from '../store.js';
 import { copyText } from '../format.js';
@@ -34,6 +35,7 @@ function useItems(menu, view, setView) {
     const open = web === null ? null : web === undefined ? published[0] : published.find((p) => String(p.container) === String(web));
     return [
       { label: 'Open details', icon: PanelRight, onSelect: () => s.select(svc.id, 'overview') },
+      ...(hasTraffic(svc.kind) ? [{ label: 'Traffic', icon: Activity, onSelect: () => s.select(svc.id, 'traffic') }] : []),
       { label: 'Logs', icon: ScrollText, onSelect: () => s.select(svc.id, 'logs') },
       { label: 'Terminal', icon: SquareTerminal, disabled: !c || !up, onSelect: () => s.select(svc.id, 'terminal') },
       { label: 'Variables', icon: SlidersHorizontal, onSelect: () => s.select(svc.id, 'variables') },

@@ -318,3 +318,26 @@ test('a certificate request gives its key back, and a changed one is noticed', (
   changed[der.indexOf('push')] = 0x50;
   assert.equal(readRequest(changed).signed, false);
 });
+
+test('the small XML reader takes SyncML and refuses broken text', async () => {
+  const { parseXml } = await import('../simulators/xml.mjs');
+  const doc = parseXml('<?xml version="1.0"?><s:A xmlns:s="x"><s:B n="1 &amp; 2">a&lt;b</s:B><!-- c --><B><![CDATA[<raw>]]></B><Final/></s:A>');
+  assert.deepEqual(doc.get('A').all('B').map((b) => b.own), ['a<b', '<raw>']);
+  assert.equal(doc.get('A', 'B').attrs.n, '1 & 2');
+  assert.ok(doc.get('A', 'Final'));
+  for (const bad of ['', 'hello', '<a><b></a></b>', '<a>', '<a b=c/>', '{"a":1}']) assert.throws(() => parseXml(bad), bad);
+});
+
+test('a Windows PC is linked to the Windows server, and finds it and its broker inside Docker', () => {
+  const stack = starterStack();
+  const api = byId(stack, 'api-1');
+  api.env.push({ key: 'MTLS_CLIENT_CERT_HEADER', value: 'x-ssl-client-cert', secret: false });
+  link(stack, 'api-1', 'mqtt');
+  const pc = createService('windows');
+  stack.services.push(pc);
+  linkNewSimulator(stack, pc.id);
+  assert.deepEqual(pc.dependsOn.map((d) => d.service), ['api-1']);
+  const { environment } = buildCompose(stack, { mode: 'local', externalizeSecrets: false }).composed.services[pc.id];
+  assert.deepEqual([environment.SERVER_URL, environment.CERT_HEADER, environment.BROKER_URL], ['http://api-1:3000', 'x-ssl-client-cert', 'mqtt://mqtt:1883']);
+  assert.ok(!Object.hasOwn(buildCompose(stack, { mode: 'production' }).composed.services, pc.id));
+});

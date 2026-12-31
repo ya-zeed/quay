@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Copy, Rocket, Unlink } from 'lucide-react';
 import { nanoCa } from '../../shared/manage.js';
 import { isUp, statusOf } from '../../shared/runtime.js';
-import { SIM_HOSTS, SIM_SETTINGS, addressesFor, simulatorClients, withSimulators } from '../../shared/simulators.js';
+import { SIM_HOSTS, SIM_SETTINGS, addressesFor, windowsServers, simulatorClients, withSimulators } from '../../shared/simulators.js';
 import { api } from '../api.js';
 import { useStore } from '../store.js';
 import { clockTime, copyText, download, since } from '../format.js';
@@ -12,6 +12,7 @@ const ABOUT = {
   'apple-server': 'Stands in for Apple’s push service, and for Apple Business Manager: device assignment (DEP) and Apps and Books (VPP). It checks what your server sends and answers in Apple’s format.',
   'google-server': 'Stands in for Google sign-in, the Android Management API and Firebase messages. It checks what your server sends and answers in Google’s format.',
   iphone: 'Enrols in your MDM server, waits for a push, takes the settings it is given and answers, the way an iPhone does. It shows what arrived; it does not run iOS.',
+  windows: 'Enrols in your Windows MDM server from an enrolment link, checks in with its certificate, keeps the settings it is given and answers. It plays your MDM agent too, once the server installs it. It shows what arrived; it does not run Windows.',
   samsung: 'Enrols through Google, takes the policy it is given and reports back, the way a Samsung does. It shows what arrived; it does not run Android.',
 };
 const BUTTONS = {
@@ -19,6 +20,7 @@ const BUTTONS = {
   'google-server': [['clear', 'Clear the conversation']],
   iphone: [['checkin', 'Ask the server now'], ['enrol', 'Enrol again'], ['erase', 'Erase the phone']],
   samsung: [['enrol', 'Enrol again']],
+  windows: [['checkin', 'Sync now'], ['erase', 'Reset the PC']],
 };
 const TONE = { ok: 'ok', bad: 'bad', wait: 'wait' };
 const ANSWER = { ok: 'Yes', bad: 'No', wait: 'Not yet' };
@@ -285,6 +287,62 @@ function Tokens({ containerId, vpp, onDone }) {
   );
 }
 
+/** Which service on the canvas the PC finds behind the public address of an enrolment link. */
+function WindowsServer({ svc, stack }) {
+  const connect = useStore((s) => s.connect);
+  const disconnect = useStore((s) => s.disconnect);
+  const list = windowsServers(stack);
+  const linked = list.find((s) => depends(svc, s.id))?.id || '';
+  const pick = (id) => {
+    if (linked) disconnect(svc.id, linked);
+    if (id) connect(svc.id, id);
+  };
+  return (
+    <section>
+      <h3>Server</h3>
+      <label className="field field-wide">
+        <span className="field-label">The PC enrols in</span>
+        <select className="input" value={linked} onChange={(e) => pick(e.target.value)}>
+          <option value="">Not on this canvas</option>
+          {list.map((s) => <option key={s.id} value={s.id}>{s.id}</option>)}
+        </select>
+        <span className="field-hint">Your enrolment links name your public address. For this PC that address leads to the service picked here, so your settings stay as they are.</span>
+      </label>
+    </section>
+  );
+}
+
+/** Hands the PC an enrolment link, as if a person opened it. */
+function Enrol({ containerId, enrolled, onDone }) {
+  const notify = useStore((s) => s.notify);
+  const [link, setLink] = useState('');
+  const [busy, setBusy] = useState(false);
+  const give = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const { text, problem } = (await api.manage(containerId, 'simulator', { action: 'link', content: btoa(unescape(encodeURIComponent(link))) })).message;
+      notify(problem || text, problem ? 'bad' : 'ok');
+      if (!problem) setLink('');
+      await onDone();
+    } catch (err) {
+      notify(err.message, 'bad');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section>
+      <h3>{enrolled ? 'Enrol this PC again' : 'Enrol this PC'}</h3>
+      <form className="sim-link" onSubmit={give}>
+        <input className="input mono" aria-label="Enrolment link" value={link} onChange={(e) => setLink(e.target.value)} placeholder="ms-device-enrollment:?mode=mdm&servername=…" spellCheck={false} autoComplete="off" />
+        <button type="submit" className="btn btn-primary" disabled={busy || !link.trim()}>{busy ? 'Working…' : 'Open the link'}</button>
+      </form>
+      <p className="field-hint">Create an enrolment link in your server and paste it here. Most servers let one link be used once.{enrolled ? ' The PC leaves its present enrolment first, so remove the device in your server before you use a new link.' : ''}</p>
+    </section>
+  );
+}
+
 /** A server that shows a sign-in page before it gives the profile: the person does that part. */
 function SignIn({ containerId, onDone }) {
   const notify = useStore((s) => s.notify);
@@ -397,7 +455,8 @@ export default function SimulatorPanel({ svc, container }) {
   const nano = svc.kind === 'iphone' ? near.find((s) => s.kind === 'nanomdm') : null;
   const stale = [svc, ...near].filter((s) => !matched[s.id] || drift[s.id]?.length).map((s) => s.id);
   const issues = useMemo(() => withSimulators(stack).issues.filter((i) => (i.service === svc.id || near.some((s) => s.id === i.service)) && !/reads its CA certificate/.test(i.message)), [stack, svc.id, near]);
-  const missing = svc.kind === 'samsung' && !near.some((s) => s.kind === 'google-server') ? 'This phone needs the Google simulator. Add it from Add service, and Quay links the two.'
+  const missing = svc.kind === 'windows' && !near.length && !svc.env.some((e) => e.key === 'SERVER_URL' && e.value) ? 'This PC is not linked to a server. An enrolment link would then lead to the public address in it, which may be your real server.'
+    : svc.kind === 'samsung' && !near.some((s) => s.kind === 'google-server') ? 'This phone needs the Google simulator. Add it from Add service, and Quay links the two.'
     : svc.kind === 'iphone' && !nano && !svc.env.some((e) => e.key === 'ENROLL_URL' && e.value) ? 'This phone has no server to enrol in. Draw a line from it to NanoMDM, or give it the address of an enrolment profile below.'
       : svc.kind === 'iphone' && !near.some((s) => s.kind === 'apple-server') ? 'No Apple simulator is linked, so no push can reach this phone. It asks the server every 15 seconds instead.' : '';
 
@@ -432,6 +491,7 @@ export default function SimulatorPanel({ svc, container }) {
               </li>
             ))}
           </ul>
+          {svc.kind === 'windows' ? <Enrol containerId={containerId} enrolled={state.checks[0].state === 'ok'} onDone={read} /> : null}
           {state.asks === 'signin' ? <SignIn containerId={containerId} onDone={read} /> : null}
           <div className="btn-row">
             {BUTTONS[svc.kind].map(([action, label]) => <button key={action} type="button" className="btn btn-small" disabled={Boolean(busy)} onClick={() => act(action)}>{busy === action ? 'Working…' : label}</button>)}
@@ -446,6 +506,7 @@ export default function SimulatorPanel({ svc, container }) {
       {server ? <Clients svc={svc} stack={stack} /> : null}
       {svc.kind === 'apple-server' && running && state ? <Tokens containerId={containerId} vpp={state.facts.vpp?.value || ''} onDone={read} /> : null}
 
+      {svc.kind === 'windows' ? <WindowsServer svc={svc} stack={stack} /> : null}
       {svc.kind === 'iphone' ? <Attest svc={svc} stack={stack} /> : null}
 
       {SIM_SETTINGS[svc.kind].length ? (
