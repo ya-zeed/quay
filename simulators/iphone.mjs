@@ -113,12 +113,17 @@ async function attested(payload = {}, trust = []) {
   const fill = (s) => String(s).replace(/%SerialNumber%/g, device.serial).replace(/%HardwareUUID%|%UDID%/g, device.udid);
   const flat = (payload.Subject || []).flat();
   const part = (name) => flat.find(([k]) => k === name)?.[1];
-  const identifier = payload.ClientIdentifier ? fill(payload.ClientIdentifier) : device.serial;
+  const asked = payload.ClientIdentifier ? fill(payload.ClientIdentifier) : device.serial;
+  // step-ca gives a certificate only for what the attestation proves. A profile that names
+  // something else stops a real iPhone; here the rest can still be tried, with a warning.
+  const known = [device.serial, device.udid].includes(asked);
+  const identifier = known ? asked : device.serial;
+  if (!known) sim.say('step-ca refuses this profile for a real iPhone', { ok: false, detail: `its ClientIdentifier is “${asked}”, not the serial number or ID of the phone. The simulator went on with its serial number` });
   const identity = await attest({
     // The provisioner set up for the simulators wins: the one in a profile trusts only Apple's attestation.
     directory: ACME_URL || payload.DirectoryURL, device, trust,
     identifier,
-    subject: { cn: fill(part('CN') || identifier), ...(part('O') ? { o: fill(part('O')) } : {}) },
+    subject: { cn: known ? fill(part('CN') || identifier) : identifier, ...(part('O') ? { o: fill(part('O')) } : {}) },
   });
   sim.say('Attested, and got a certificate', { ok: true, detail: new crypto.X509Certificate(identity.cert).issuer.replace(/\n/g, ', ') });
   return identity;
