@@ -13,7 +13,7 @@ test('each service gets its own env file and the compose file holds no values', 
   const doc = YAML.parse(built.yaml);
   for (const svc of stack.services) {
     assert.equal(doc.services[svc.id].environment, undefined, svc.id);
-    if (svc.env.some((e) => e.key)) assert.deepEqual(doc.services[svc.id].env_file, [`./env/${svc.id}.env`]);
+    if (svc.env.some((e) => e.key)) assert.equal(doc.services[svc.id].env_file, `./env/${svc.id}.env`);
   }
   // No password is written in the compose file.
   assert.ok(!/change-me/.test(built.yaml));
@@ -44,8 +44,8 @@ test('each service gets its own env file and the compose file holds no values', 
   assert.equal(inline.envFiles.length, 0);
   assert.ok(YAML.parse(inline.yaml).services.postgres.environment);
 
-  const notes = buildHandoff(stack, { mode: 'production', envFiles: true }, built);
-  assert.match(notes, /copy each `<service>\.env\.example` to `<service>\.env`/);
+  const notes = buildHandoff(stack, { mode: 'production', envFiles: true }, built, { files: built.envFiles.map((f) => ({ name: f.name, text: f.blanked })) });
+  assert.match(notes, /replace every `__FILL_IN__` in `env\/api-1\.env`/);
 });
 
 test('a value with spaces or quotes survives the env file', () => {
@@ -57,14 +57,14 @@ test('a value with spaces or quotes survives the env file', () => {
   assert.match(built.envFiles[0].text, /^PLAIN=a-b_c\.1$/m);
 });
 
-test('run-once tasks become one-shot services that leave a marker', () => {
+test('when Quay deploys, run-once tasks are one-shot services that leave a marker', () => {
   const stack = starterStack();
   const api = stack.services.find((s) => s.id === 'api-1');
   const pg = stack.services.find((s) => s.id === 'postgres');
   api.once = [{ name: 'seed', command: 'npm run seed', when: 'before' }, { name: '', command: '' }];
   pg.once = [{ name: 'extensions', command: 'psql -c "create extension if not exists pgcrypto"', when: 'after' }];
 
-  const built = buildCompose(stack, { mode: 'production', envFiles: true });
+  const built = buildCompose(stack, { mode: 'local', externalizeSecrets: false, envFiles: true });
   const doc = YAML.parse(built.yaml);
   const seed = doc.services['api-1-seed'];
   const ext = doc.services['postgres-extensions'];
@@ -114,6 +114,36 @@ test('run-once tasks become one-shot services that leave a marker', () => {
   assert.equal(plain.volumes[ONCE_VOLUME], undefined);
 });
 
+test('the production file holds only the services, and start.sh runs the steps', () => {
+  const stack = starterStack();
+  const by = (id) => stack.services.find((s) => s.id === id);
+  by('api-1').once = [{ name: 'seed', command: 'npm run seed -- "${{JWT_SECRET}}" ${{postgres.POSTGRES_DB}} $$HOME', when: 'before' }];
+  by('postgres').once = [{ name: 'ext', command: 'psql -c "create extension pgcrypto"', when: 'after' }];
+  const r = buildRelease(stack, { tag: '1' });
+  for (const built of [r.built, buildCompose(stack, { envFiles: true })]) {
+    const doc = YAML.parse(built.yaml);
+    assert.deepEqual(Object.keys(doc.services).sort(), stack.services.map((s) => s.id).sort());
+    assert.ok(!/quay|entrypoint|expose/.test(built.yaml.replace(/quay-start\.sh/g, '')), 'nothing of Quay is left in the file');
+    assert.equal(built.yaml.match(/max-size/g).length, 1);
+    assert.deepEqual(doc.services.postgres.logging, doc['x-logging']);
+  }
+  assert.match(r.built.yaml, /  # PostgreSQL, used by api-1, api-2 and nanomdm\n  postgres:/);
+
+  const text = (name) => r.files.find((f) => f.name === name).text;
+  // A password stays a variable of the container; the rest is filled in.
+  assert.match(text('setup/api-1-seed.sh'), /\nnpm run seed -- "\$\{JWT_SECRET\}" app \$HOME\n$/);
+  const start = text('start.sh');
+  const at = (s) => { assert.ok(start.includes(s), s); return start.indexOf(s); };
+  assert.ok(at("step 'seed' 'api-1' 'setup/api-1-seed.sh'") < at('docker compose up -d --remove-orphans'));
+  assert.ok(at("step 'ext' 'postgres' 'setup/postgres-ext.sh'") > at("\nwait_for 'web'"));
+
+  // A password that would end up in a plain file is refused, with what to do instead.
+  by('api-1').once[0].command = 'seed ${{postgres.POSTGRES_PASSWORD}}';
+  assert.match(buildCompose(stack).issues.find((i) => i.level === 'error').message, /Give api-1 a variable/);
+  by('api-1').once[0].command = "seed '${{JWT_SECRET}}'";
+  assert.match(buildCompose(stack).issues.find((i) => i.level === 'error').message, /outside single quotes/);
+});
+
 test('run-once names are checked and never collide with a service', () => {
   const stack = starterStack();
   const api = stack.services.find((s) => s.id === 'api-1');
@@ -141,7 +171,7 @@ test('a release ships every image under one tag with an installer', () => {
   const r = buildRelease(stack, { tag: '1.4.0' });
   assert.equal(r.folder, `${stack.name}-1.4.0`);
   const names = r.files.map((f) => f.name);
-  for (const want of ['docker-compose.yml', 'install.sh', 'IMAGES.txt', 'DEPLOY.md', 'env/api-1.env', 'env/postgres.env', '.env']) assert.ok(names.includes(want), want);
+  for (const want of ['docker-compose.yml', 'start.sh', 'install.sh', 'IMAGES.txt', 'DEPLOY.md', 'env/api-1.env', 'env/postgres.env', '.env']) assert.ok(names.includes(want), want);
   const doc = YAML.parse(r.files.find((f) => f.name === 'docker-compose.yml').text);
   // Nothing is built or pulled on the server.
   for (const [id, svc] of Object.entries(doc.services)) {
@@ -149,7 +179,6 @@ test('a release ships every image under one tag with an installer', () => {
     assert.equal(svc.pull_policy, 'never', id);
     assert.match(svc.image, new RegExp(`^${stack.name}/[a-z0-9._-]+:1\\.4\\.0$`), id);
   }
-  assert.equal(doc.services['api-1-seed'].image, `${stack.name}/api-1:1.4.0`);
   // The built services no longer raise "no registry image" warnings.
   assert.ok(!r.built.issues.some((i) => /registry|Built from source/i.test(i.message)));
 
@@ -157,13 +186,15 @@ test('a release ships every image under one tag with an installer', () => {
   assert.equal(install.mode, 0o755);
   assert.match(install.text, /^#!\/bin\/sh\n/);
   assert.match(install.text, /docker load -i images\.tar/);
-  assert.match(install.text, /docker compose up -d --remove-orphans/);
-  assert.ok(install.text.includes(`grep -l "${FILL_IN}" .env env/*.env`));
+  assert.match(install.text, /exec sh start\.sh/);
+  const start = r.files.find((f) => f.name === 'start.sh');
+  assert.ok(!/docker compose pull/.test(start.text));
+  assert.ok(start.text.includes(`grep -l '=${FILL_IN}$' .env env/*.env`));
   assert.equal(r.files.find((f) => f.name === 'env/api-1.env').mode, 0o600);
   assert.match(r.files.find((f) => f.name === 'env/postgres.env').text, /^POSTGRES_PASSWORD=change-me$/m);
   const notes = r.files.find((f) => f.name === 'DEPLOY.md').text;
   assert.match(notes, /sh install\.sh/);
-  assert.match(notes, /`seed` for api-1: runs before api-1 starts/);
+  assert.match(notes, /`setup\/api-1-seed\.sh`: before api-1 starts/);
   assert.match(r.files.find((f) => f.name === 'IMAGES.txt').text, new RegExp(`${stack.name}/postgres:1\\.4\\.0`));
 
   // Without secrets every secret is marked, in the env files and in .env.
@@ -222,12 +253,12 @@ test('the one script holds every file, and is valid shell', async () => {
   const stack = starterStack();
   stack.services.push(createService('iphone'));
   const api = stack.services.find((s) => s.id === 'api-1');
-  api.once = [{ name: 'seed', when: 'after', command: "echo 'QUAY_END'\nnpm run seed" }];
+  api.once = [{ name: 'seed', when: 'after', command: 'echo 1\nQUAY_END\nnpm run seed' }];
   api.volumes.push({ type: 'bind', source: './certs', target: '/certs', readOnly: true });
   const full = buildScript(stack, { registryImages: true });
   assert.equal(full.name, `deploy-${stack.name}.sh`);
   assert.match(full.text, /need '\.\/certs' 'api-1'/);
-  assert.match(full.text, /once='api-1-seed'/);
+  assert.match(full.text, /<<'QUAY_END_'\n# Runs once, when api-1 is up/);
   assert.ok(!full.text.includes('quay-sim') && !full.text.includes(FILL_IN + '\n'));
   const bare = buildScript(stack, { registryImages: true }, { includeSecrets: false });
   assert.ok(!/change-me/.test(bare.text));
@@ -241,7 +272,7 @@ test('the one script holds every file, and is valid shell', async () => {
     execFileSync('sh', ['-n', '-c', full.text]);
     const first = run(bare.text);
     assert.equal(first.status, 1);
-    assert.match(first.stdout, /env\/postgres\.env/);
+    assert.match(first.stderr, /env\/postgres\.env/);
     const at = path.join(dir, stack.name);
     assert.equal(fs.readFileSync(path.join(at, 'docker-compose.yml'), 'utf8'), bare.built.yaml);
     assert.equal(fs.statSync(path.join(at, 'env/postgres.env')).mode & 0o777, 0o600);

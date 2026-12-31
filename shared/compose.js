@@ -7,6 +7,7 @@ import YAML from 'yaml';
 import { blankService, detectKind, uniqueId } from './templates.js';
 import { healthCheckMismatch } from './runtime.js';
 import { withProductionEnv } from './prodenv.js';
+import { tidyYaml } from './tidy.js';
 import { cleanImported, isSimulator, simulatorFromCommand, withSimulators, withoutSimulators } from './simulators.js';
 import { ONCE_DIR, ONCE_SETUP, ONCE_VOLUME, onceProblems, onceScript, onceServiceName, onceTasks } from './once.js';
 
@@ -48,6 +49,10 @@ export const DEFAULT_EXPORT_OPTIONS = {
   // { serviceId: image } replaces a service's image and build with a ready image that is
   // already on the server (loaded from a release), so nothing is pulled or built.
   imageOverrides: null,
+  // When true, the file is written for people: what has to happen once on a server goes to
+  // small files in setup/ that start.sh runs, generated files go to config/, and the YAML
+  // says nothing twice. Production files are always written this way.
+  clean: false,
 };
 
 /** True when Quay writes this service's nginx configuration. */
@@ -60,7 +65,8 @@ const validRoutes = (svc) => (svc.routes || []).filter((r) => r.service && r.por
 const inlineConfigName = (fileName) => `quay-${fileName.replace(/[^A-Za-z0-9_-]+/g, '-')}`;
 
 /** The file name a generated configuration gets. A second service using the same kind of file gets its own. */
-function generatedFileName(stack, svc, v) {
+function generatedFileName(stack, svc, v, clean = false) {
+  if (clean) return `config/${generatedFileName(stack, svc, v)}`;
   if (v.shared) return v.generated; // the same text wherever it is used
   const first = stack.services.find((s) => (s.volumes || []).some((x) => x.generated === v.generated));
   return !first || first.id === svc.id ? v.generated : `${svc.id}-${v.generated}`;
@@ -335,7 +341,7 @@ function serviceToCompose(svc, stack, o, resolve, secrets, routed) {
       inlined.push({ source: inlineConfigName(generatedFileName(stack, svc, v)), target: v.target, mode: 0o444 });
     }
     else if (v.generated) {
-      const name = generatedFileName(stack, svc, v);
+      const name = generatedFileName(stack, svc, v, o.clean);
       const from = o.generatedDir ? `${o.generatedDir.replace(/\/+$/, '')}/${name}` : name === v.generated && v.source ? v.source : `./${name}`;
       volumes.push(`${from}:${v.target}${v.readOnly ? ':ro' : ''}`);
     }
@@ -494,6 +500,24 @@ function touchesSecret(byId, svc, e, depth = 0) {
   return false;
 }
 
+/** The command of a run-once step as a script: values filled in, but never a password. */
+function setupCommand(stack, svc, task, resolve, issues) {
+  const byId = new Map(stack.services.map((s) => [s.id, s]));
+  const text = String(task.command).trim();
+  const safe = text.replace(REF_RE, (whole, refSvc, key, at) => {
+    const target = refSvc ? byId.get(refSvc) : svc;
+    const entry = target?.env.find((e) => e.key === key);
+    if (!entry || !touchesSecret(byId, target, entry)) return whole;
+    // The container has its own variables, so the script names one instead of holding it.
+    const quoted = (text.slice(0, at).match(/'/g) || []).length % 2 === 1;
+    const own = target.id === svc.id ? key : svc.env.find((e) => (e.value || '').trim() === whole)?.key;
+    if (own && !quoted) return `\${${own}}`;
+    issues.push({ level: 'error', service: svc.id, message: `The run-once task "${task.name}" would write ${target.id}'s ${key} in a plain file. ${own ? `Use $${own} in it, outside single quotes.` : `Give ${svc.id} a variable with the value ${whole}, and use that variable in the command.`}` });
+    return whole;
+  });
+  return resolve.plain(safe, svc).replace(/\$\$/g, '$');
+}
+
 function quoteEnvValue(raw) {
   const value = String(raw).replace(/\$\$/g, '$');
   if (/^[A-Za-z0-9_./:@%+=,-]*$/.test(value)) return value;
@@ -504,6 +528,7 @@ function quoteEnvValue(raw) {
 export function buildCompose(canvas, options = {}) {
   const o = { ...DEFAULT_EXPORT_OPTIONS, ...options };
   const production = o.mode === 'production';
+  if (production) o.clean = options.clean ?? true;
   // Production values replace the canvas values before anything is resolved, so a service
   // that refers to a changed password gets the changed one.
   // Simulators are for this machine: a local file gets what they need, a production file loses them.
@@ -525,7 +550,8 @@ export function buildCompose(canvas, options = {}) {
     services[svc.id] = serviceToCompose(svc, stack, o, resolve, secrets, routed);
     for (const v of svc.volumes) {
       const text = v.generated ? generatedText(svc, v) : null;
-      if (text !== null && !extraFiles.some((f) => v.shared && f.name === v.generated)) extraFiles.push({ name: generatedFileName(stack, svc, v), text, service: svc.id });
+      const file = text !== null && generatedFileName(stack, svc, v, o.clean);
+      if (file && !extraFiles.some((f) => v.shared && f.name === file)) extraFiles.push({ name: file, text, service: svc.id });
     }
     for (const v of svc.volumes) {
       if (!v.raw && v.type === 'volume' && v.source && !(v.source in namedVolumes)) namedVolumes[v.source] = {};
@@ -537,6 +563,10 @@ export function buildCompose(canvas, options = {}) {
   for (const svc of stack.services) {
     for (const task of onceTasks(svc)) {
       const base = services[svc.id];
+      if (o.clean) {
+        once.push({ service: svc.id, task: task.name, when: task.when === 'after' ? 'after' : 'before', file: `setup/${svc.id}-${task.name}.sh`, command: setupCommand(stack, svc, task, resolve, issues) });
+        continue;
+      }
       const key = onceServiceName(stack, svc, task);
       const job = {};
       for (const k of ['image', 'build', 'pull_policy', 'platform', 'environment', 'env_file', 'volumes', 'configs', 'secrets', 'networks', 'extra_hosts', 'user', 'working_dir', 'dns', 'logging']) {
@@ -558,7 +588,7 @@ export function buildCompose(canvas, options = {}) {
       once.push({ key, job, service: svc.id, task: task.name, when: task.when === 'after' ? 'after' : 'before' });
     }
   }
-  if (once.length) {
+  if (once.length && !o.clean) {
     for (const o1 of once) services[o1.key] = o1.job;
     // The marker volume starts out owned by root. One root step opens it, so tasks that run
     // as an ordinary user can leave their marker. It borrows an image the stack already has.
@@ -591,24 +621,31 @@ export function buildCompose(canvas, options = {}) {
     top.configs = { ...(top.configs || {}), ...inline };
   }
 
-  const doc = new YAML.Document(top);
-  const header = [
-    ` ${stack.name || 'stack'}: ${stack.services.length} service${stack.services.length === 1 ? '' : 's'}, ${production ? 'production' : 'local'} file generated by Quay.`,
-  ];
   // With env files, the .env next to the compose file only holds what the file itself reads.
   const rootSecrets = [...secrets.values].filter(([name]) => !o.envFiles || secrets.used.has(name));
-  if (o.envFiles && resolve.envFiles.length) header.push(' Each service reads its variables from env/<service>.env, kept next to this file.');
-  if (rootSecrets.length) header.push(' Secrets are read from a .env file kept next to this file. Start with: docker compose up -d');
-  else header.push(' Start with: docker compose up -d');
-  doc.commentBefore = header.join('\n');
-  doc.contents.items.forEach((pair, i) => {
-    if (i > 0) pair.key.spaceBefore = true;
-  });
-  const svcNode = doc.get('services');
-  svcNode?.items?.forEach((pair, i) => {
-    if (i > 0) pair.key.spaceBefore = true;
-  });
-  const yaml = doc.toString({ lineWidth: 0 });
+  const plainYaml = () => {
+    const doc = new YAML.Document(top);
+    const header = [
+      ` ${stack.name || 'stack'}: ${stack.services.length} service${stack.services.length === 1 ? '' : 's'}, ${production ? 'production' : 'local'} file generated by Quay.`,
+    ];
+    if (o.envFiles && resolve.envFiles.length) header.push(' Each service reads its variables from env/<service>.env, kept next to this file.');
+    if (rootSecrets.length) header.push(' Secrets are read from a .env file kept next to this file. Start with: docker compose up -d');
+    else header.push(' Start with: docker compose up -d');
+    doc.commentBefore = header.join('\n');
+    doc.contents.items.forEach((pair, i) => {
+      if (i > 0) pair.key.spaceBefore = true;
+    });
+    const svcNode = doc.get('services');
+    svcNode?.items?.forEach((pair, i) => {
+      if (i > 0) pair.key.spaceBefore = true;
+    });
+    return doc.toString({ lineWidth: 0 });
+  };
+  const yaml = o.clean ? tidyYaml(top, stack, [
+    'Start or update:      sh start.sh',
+    ...(resolve.envFiles.length || rootSecrets.length ? [`Settings, passwords:  ${[resolve.envFiles.length && 'env/<service>.env', rootSecrets.length && '.env'].filter(Boolean).join(' and ')}`] : []),
+    ...(extraFiles.length ? ['Configuration:        config/'] : []),
+  ]) : plainYaml();
 
   let env = '';
   let envExample = '';

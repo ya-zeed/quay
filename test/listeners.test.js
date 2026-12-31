@@ -40,7 +40,7 @@ test('MQTTS adds an encrypted listener, carries the certificate as variables and
   assert.ok(doc.services.mqtt.ports.includes('8883:8883'));
   assert.match(prod.env, /MQTT_TLS_KEY=/);
   assert.ok(prod.issues.some((i) => i.service === 'mqtt' && /self-signed/.test(i.message)));
-  const start = prod.extraFiles.find((f) => f.name === 'mosquitto-start.sh').text;
+  const start = prod.extraFiles.find((f) => f.name === 'config/mosquitto-start.sh').text;
   assert.match(start, /printf '%s' "\$MQTT_TLS_KEY" \| base64 -d > "\$T\/server\.key"/);
   assert.match(start, /: > "\$P"\nchmod 600 "\$P"/);
 

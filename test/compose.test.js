@@ -17,11 +17,11 @@ test('production export moves secrets to .env and resolves references', () => {
   assert.ok(!yaml.includes('change-me'));
   // dev-only ports are not published in production, build is replaced by the registry image
   assert.equal(doc.services.postgres.ports, undefined);
-  assert.deepEqual(doc.services.postgres.expose, ['5432']);
+  assert.equal(doc.services.postgres.ports, undefined);
   assert.equal(doc.services['api-1'].build, undefined);
   assert.equal(doc.services['api-1'].depends_on.postgres.condition, 'service_healthy');
   assert.equal(doc.services['api-2'].depends_on.nanomdm.condition, 'service_started');
-  assert.ok(doc.volumes['postgres-data']);
+  assert.ok('postgres-data' in doc.volumes);
   assert.equal(issues.filter((i) => i.level === 'error').length, 0);
 });
 
@@ -137,21 +137,21 @@ test('cards only attach to containers of their own stack', async () => {
   assert.equal(matchContainers(stack, containers).postgres.id, 'a');
 });
 
-test('deploy notes list images, secrets, host folders and start order', async () => {
+test('the deploy page lists services, ports, what to bring and what to back up', async () => {
   const { buildHandoff } = await import('../shared/handoff.js');
   const options = { mode: 'production', externalizeSecrets: true, registryImages: true, logRotation: true };
   const stack = starterStack();
   const built = buildCompose(stack, options);
-  const notes = buildHandoff(stack, options, built);
-  assert.match(notes, /`postgres:16-alpine` \(postgres\)/);
-  assert.match(notes, /`POSTGRES_PASSWORD`, used by postgres, api-1, api-2, nanomdm/);
-  assert.match(notes, /`\.\/nanomdm\/certs` → `\/app\/certs` in nanomdm \(read-only\)/);
-  // The broker's configuration is written by Quay: listed as a generated file, not as something to bring.
-  assert.match(notes, /\| `mosquitto\.conf` \| Generated configuration/);
-  assert.match(notes, /`8080:80` \(web\)/);
-  assert.ok(!/5432:5432/.test(notes));
-  assert.match(notes, /postgres → redis → mqtt → api-1/);
-  assert.match(notes, /- `postgres-data`/);
+  const files = [{ name: '.env', text: 'POSTGRES_PASSWORD=__FILL_IN__\n' }, { name: 'env/redis.env', text: 'A=1\n' }];
+  const notes = buildHandoff(stack, options, built, { files });
+  assert.match(notes, /```bash\nsh start\.sh\n```/);
+  assert.match(notes, /\| postgres \| PostgreSQL \| none \| `postgres:16-alpine` \|/);
+  assert.match(notes, /\| web \| Angular \| `8080` \|/);
+  assert.match(notes, /replace every `__FILL_IN__` in `\.env`\./);
+  // What the server has to have; the broker's configuration comes with the files.
+  assert.match(notes, /`\.\/nanomdm\/certs` \(for nanomdm\)/);
+  assert.ok(!/mosquitto\.conf/.test(notes));
+  assert.match(notes, /`my-stack_postgres-data`/);
   assert.ok(!notes.includes('change-me'));
 });
 
@@ -232,12 +232,12 @@ test('proxy routes produce a Caddyfile and take web ports off the host in produc
   const doc = YAML.parse(prod.yaml);
   assert.deepEqual(doc.services.proxy.ports, ['80:80', '443:443']);
   assert.equal(doc.services.web.ports, undefined);
-  assert.deepEqual(doc.services.web.expose, ['80']);
+  assert.equal(doc.services.web.ports, undefined);
   assert.equal(doc.services['api-1'].ports, undefined);
   assert.deepEqual(doc.services.mqtt.ports, ['1883:1883']);
-  assert.equal(doc.services.proxy.depends_on.web.condition, 'service_started');
-  assert.ok(doc.services.proxy.volumes.includes('./Caddyfile:/etc/caddy/Caddyfile:ro'));
-  assert.ok(prod.extraFiles.some((f) => f.name === 'Caddyfile'));
+  assert.ok(doc.services.proxy.depends_on.includes('web'));
+  assert.ok(doc.services.proxy.volumes.includes('./config/Caddyfile:/etc/caddy/Caddyfile:ro'));
+  assert.ok(prod.extraFiles.some((f) => f.name === 'config/Caddyfile'));
   assert.ok(prod.issues.some((i) => /placeholder domain/.test(i.message)));
 
   const open = YAML.parse(buildCompose(stack, { proxyOnly: false }).yaml);
@@ -309,10 +309,10 @@ test('nginx routes produce a config that proxies paths and serves files for the 
 
   const prod = buildCompose(stack);
   const doc = YAML.parse(prod.yaml);
-  assert.ok(doc.services.nginx.volumes.includes('./nginx.conf:/etc/nginx/conf.d/default.conf:ro'));
-  assert.deepEqual(prod.extraFiles.map((f) => f.name).filter((n) => /nginx/.test(n)), ['nginx.conf']);
+  assert.ok(doc.services.nginx.volumes.includes('./config/nginx.conf:/etc/nginx/conf.d/default.conf:ro'));
+  assert.deepEqual(prod.extraFiles.map((f) => f.name).filter((n) => /nginx/.test(n)), ['config/nginx.conf']);
   // nginx starts once the services it forwards to have started; it does not wait for their health.
-  assert.equal(doc.services.nginx.depends_on['api-1'].condition, 'service_started');
+  assert.ok(doc.services.nginx.depends_on.includes('api-1'));
   assert.equal(doc.services['api-1'].ports, undefined, 'a routed service stops publishing its own port in production');
   assert.equal(doc.services.nginx.labels, undefined, 'the production file carries no Quay label');
   assert.ok(!prod.issues.some((i) => i.service === 'nginx' && i.level === 'error'));
@@ -330,8 +330,8 @@ test('nginx routes produce a config that proxies paths and serves files for the 
   const second = createService('nginx', stack.services.map((s) => s.id));
   stack.services.push(second);
   const two = buildCompose(stack);
-  assert.deepEqual(two.extraFiles.map((f) => f.name).filter((n) => /nginx/.test(n)), ['nginx.conf', 'nginx-2-nginx.conf']);
-  assert.ok(YAML.parse(two.yaml).services['nginx-2'].volumes.includes('./nginx-2-nginx.conf:/etc/nginx/conf.d/default.conf:ro'));
+  assert.deepEqual(two.extraFiles.map((f) => f.name).filter((n) => /nginx/.test(n)), ['config/nginx.conf', 'config/nginx-2-nginx.conf']);
+  assert.ok(YAML.parse(two.yaml).services['nginx-2'].volumes.includes('./config/nginx-2-nginx.conf:/etc/nginx/conf.d/default.conf:ro'));
 });
 
 test('a service made from a local image, and a duplicate, do not collide with what is on the canvas', async () => {
@@ -518,8 +518,8 @@ test('deploy can carry generated files inside the compose file instead of mounti
   // An edited file still forces a new container.
   assert.match(svc.labels['quay.config'], /^[0-9a-f]{8}$/);
 
-  // The handoff file is unchanged: files next to docker-compose.yml.
+  // The production file mounts them from config/.
   const prod = YAML.parse(buildCompose(stack).yaml);
   assert.equal(prod.configs, undefined);
-  assert.ok(prod.services[mqtt.id].volumes.some((v) => v.startsWith('./mosquitto.conf:')));
+  assert.ok(prod.services[mqtt.id].volumes.some((v) => v.startsWith('./config/mosquitto.conf:')));
 });

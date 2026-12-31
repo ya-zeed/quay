@@ -29,7 +29,7 @@ test('a Redis password reaches the start command, the health check and every ser
   const prod = buildCompose(stack);
   const doc = YAML.parse(prod.yaml);
   assert.equal(doc.services.redis.command, 'redis-server --appendonly yes --requirepass ${REDIS_PASSWORD}');
-  assert.deepEqual(doc.services.redis.healthcheck.test, ['CMD-SHELL', 'REDISCLI_AUTH="$${REDIS_PASSWORD}" redis-cli ping | grep -q PONG']);
+  assert.equal(doc.services.redis.healthcheck.test, 'REDISCLI_AUTH="$${REDIS_PASSWORD}" redis-cli ping | grep -q PONG');
   assert.equal(doc.services['api-1'].environment.REDIS_URL, 'redis://:${REDIS_PASSWORD}@redis:6379');
   assert.doesNotMatch(prod.yaml, /S3cret-pass_1/);
   assert.match(prod.env, /REDIS_PASSWORD=S3cret-pass_1/);
@@ -68,11 +68,11 @@ test('MQTT users are secret variables, written into a configuration Quay generat
   const prod = buildCompose(stack);
   const doc = YAML.parse(prod.yaml);
   assert.equal(doc.services.mqtt.command, 'sh /mosquitto/quay-start.sh');
-  assert.ok(doc.services.mqtt.volumes.includes('./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro'));
-  assert.ok(doc.services.mqtt.volumes.includes('./mosquitto-start.sh:/mosquitto/quay-start.sh:ro'));
+  assert.ok(doc.services.mqtt.volumes.includes('./config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro'));
+  assert.ok(doc.services.mqtt.volumes.includes('./config/mosquitto-start.sh:/mosquitto/quay-start.sh:ro'));
   assert.equal(doc.services.mqtt.environment.MQTT_USER_sensor_1, '${MQTT_USER_sensor_1}');
   assert.match(prod.env, /MQTT_USER_sensor_1=Dev1ce-pass/);
-  const files = Object.fromEntries(prod.extraFiles.map((f) => [f.name, f.text]));
+  const files = Object.fromEntries(prod.extraFiles.map((f) => [f.name.replace('config/', ''), f.text]));
   assert.match(files['mosquitto-start.sh'], /mosquitto_passwd -U "\$P"/);
   assert.match(files['mosquitto-start.sh'], /exec mosquitto -c \/mosquitto\/config\/mosquitto\.conf/);
 
@@ -194,8 +194,8 @@ test('NanoMDM gets its CA certificate as a file from the canvas', async () => {
   const ref = local.services[nano.id].configs.find((c) => c.target === '/app/certs/ca.pem');
   assert.equal(local.configs[ref.source].content, `${pem}\n${pem}\n`);
   const prod = buildCompose(stack);
-  assert.ok(YAML.parse(prod.yaml).services[nano.id].volumes.includes('./nanomdm-ca.pem:/app/certs/ca.pem:ro'));
-  assert.equal(prod.extraFiles.find((f) => f.name === 'nanomdm-ca.pem').text, `${pem}\n${pem}\n`);
+  assert.ok(YAML.parse(prod.yaml).services[nano.id].volumes.includes('./config/nanomdm-ca.pem:/app/certs/ca.pem:ro'));
+  assert.equal(prod.extraFiles.find((f) => f.name === 'config/nanomdm-ca.pem').text, `${pem}\n${pem}\n`);
 
   // Saving again replaces the file; a folder the command still reads from is kept.
   setNanoCa(nano, pem);

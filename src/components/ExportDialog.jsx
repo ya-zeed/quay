@@ -7,7 +7,7 @@ import { clearProductionEnv, editRootEnv, editServiceEnv } from '../../shared/en
 import { productionEnv } from '../../shared/prodenv.js';
 import { withoutSimulators } from '../../shared/simulators.js';
 import { buildScript } from '../../shared/script.js';
-import { TAG_HINT, TAG_OK, buildRelease, defaultTag, releaseImage } from '../../shared/release.js';
+import { TAG_HINT, TAG_OK, buildRelease, defaultTag, releaseImage, stackFiles } from '../../shared/release.js';
 import { api } from '../api.js';
 import { useStore } from '../store.js';
 import { bytes, copyText, download } from '../format.js';
@@ -257,17 +257,20 @@ export default function ExportDialog() {
   const [editErrors, setEditErrors] = useState([]);
   const production = options.mode === 'production';
 
-  const built = useMemo(() => buildCompose(stack, options), [stack, options]);
-  const notes = useMemo(() => buildHandoff(stack, options, built), [stack, options, built]);
+  // Written for people in both modes. What Quay itself deploys is built apart from this.
+  const built = useMemo(() => buildCompose(stack, { ...options, clean: true }), [stack, options]);
+  const plain = useMemo(() => stackFiles(production ? withoutSimulators(stack) : stack, built, true), [stack, built, production]);
+  const blank = useMemo(() => stackFiles(production ? withoutSimulators(stack) : stack, built, false), [stack, built, production]);
+  const notes = useMemo(() => buildHandoff(stack, options, built, { files: blank }), [stack, options, built, blank]);
   const groups = [
     {
       label: 'Stack',
       files: [
         { key: 'compose', name: 'docker-compose.yml', text: built.yaml, kind: 'yaml' },
         ...(built.env ? [
-          { key: 'env', name: '.env', text: built.env, kind: 'env', edit: production ? { root: true } : null, note: 'Contains real secret values from this canvas. The zip bundle leaves it out; the USB release can carry it.' },
-          { key: 'example', name: '.env.example', text: built.envExample, kind: 'env', note: 'Lists every secret the compose file itself reads, with the values left blank. Safe to commit.' },
+          { key: 'env', name: '.env', text: built.env, kind: 'env', edit: production ? { root: true } : null, note: 'Passwords the compose file itself reads. The zip carries it with the values blanked.' },
         ] : []),
+        { key: 'start', name: 'start.sh', text: plain.find((f) => f.name === 'start.sh').text, kind: 'text', note: 'The one command that starts or updates the stack. It checks the server, runs what has to happen once, and waits until everything is up.' },
       ],
     },
     {
@@ -285,12 +288,16 @@ export default function ExportDialog() {
       })),
     },
     {
+      label: 'First-time setup',
+      files: plain.filter((f) => f.name.startsWith('setup/')).map((f) => ({ key: f.name, name: f.name, text: f.text, kind: 'text', note: `Run once on each server by start.sh, inside a container of ${f.service}. Change it under Run once in the settings of ${f.service}.` })),
+    },
+    {
       label: 'Configuration',
-      files: built.extraFiles.map((f) => ({ key: f.name, name: f.name, text: f.text, kind: 'text', note: `Written by Quay for ${f.service}. Keep it next to docker-compose.yml.` })),
+      files: built.extraFiles.map((f) => ({ key: f.name, name: f.name, text: f.text, kind: 'text', note: `Written by Quay for ${f.service}. Keep it in the same folder.` })),
     },
     {
       label: 'Notes',
-      files: [{ key: 'notes', name: 'DEPLOY.md', text: notes, kind: 'text', note: 'Step-by-step notes for whoever deploys this: what to prepare, how to start it, how to check it.' }],
+      files: [{ key: 'notes', name: 'DEPLOY.md', text: notes, kind: 'text', note: 'One page for whoever runs it: the services and ports, what to prepare, and the everyday commands.' }],
     },
   ].filter((g) => g.files.length);
   const files = groups.flatMap((g) => g.files);
@@ -313,12 +320,11 @@ export default function ExportDialog() {
   }, [built.yaml, built.env, built.envFiles]);
 
   const downloadBundle = () => {
-    const entries = { 'docker-compose.yml': strToU8(built.yaml), 'DEPLOY.md': strToU8(notes) };
-    if (built.envExample) entries['.env.example'] = strToU8(built.envExample);
-    if (built.envFiles.length) entries.env = Object.fromEntries(built.envFiles.map((f) => [`${f.service}.env.example`, strToU8(f.blanked)]));
-    for (const f of built.extraFiles) entries[f.name] = strToU8(f.text);
+    const entries = {};
+    // Scripts keep their right to run; 3 says the archive was made on Unix, where that means something.
+    for (const f of [...blank, { name: 'DEPLOY.md', text: notes, mode: 0o644 }]) entries[f.name] = [strToU8(f.text), { os: 3, attrs: (0o100000 | f.mode) << 16 }];
     const folder = `${stack.name || 'stack'}-${options.mode}`;
-    download(`${folder}.zip`, zipSync({ [folder]: entries }), 'application/zip');
+    download(`${folder}.zip`, zipSync(Object.fromEntries(Object.entries(entries).map(([n, v]) => [`${folder}/${n}`, v]))), 'application/zip');
   };
   const current = files.find((f) => f.key === file) || files[0];
   const editing = draft !== null && Boolean(current.edit);

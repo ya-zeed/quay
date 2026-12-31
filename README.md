@@ -228,20 +228,22 @@ Windows). Set `DOCKER_HOST` to point it somewhere else.
     the downloads and the USB release use it, the canvas and this machine keep their
     own. A service that refers to a changed value (a database URL built from the
     password) gets the new one. **Use the canvas values** undoes the edits of a file.
-  - **One script (.sh)**: everything in one shell script, for a server that can pull the
-    images. `sh deploy-<stack>.sh` checks Docker, writes the compose file, env files and
-    configuration, pulls, starts, runs the run-once steps, waits until everything is up, and
-    shows the last lines of whatever failed. Run it again to update; the data stays. With the
-    passwords left out, its first run says which files to fill in and later runs keep them.
-  - **Download the files (.zip)**: `docker-compose.yml`, the env files with secret
-    values written as `__FILL_IN__`, generated files and `DEPLOY.md`. For a server
-    that can pull images.
+  - **What the server team gets**: a compose file with only the services in it, and next to
+    it `start.sh`, `env/` (one file of variables for each service), `config/` (generated
+    configuration), `setup/` (what runs once) and `DEPLOY.md`, one page with the services,
+    the ports and the everyday commands. `sh start.sh` checks the server, says what is
+    missing, starts or updates everything, and waits until it is up.
+  - **One script (.sh)**: the same files inside one shell script, for a server that can pull
+    the images. `sh deploy-<stack>.sh` writes them and runs `start.sh`. Run it again to
+    update; the data stays. With the passwords left out, its first run says which files to
+    fill in and later runs keep them.
+  - **Download the files (.zip)**: the same files in a folder, with every password written as
+    `__FILL_IN__`.
 - **USB release** (in the export window): for a server without internet. Pick a tag;
   Quay finds the image each service runs, tags it `<stack>/<service>:<tag>`, saves
-  them all with `docker save`, and gives you one `.tar` with the images, the compose
-  file, the env files, generated configuration, `IMAGES.txt`, `DEPLOY.md` and
-  `install.sh`. On the server: `tar -xf <file>`, `cd <folder>`, `sh install.sh`. The
-  script loads the images and starts the stack; nothing is pulled or built. You
+  them all with `docker save`, and gives you one `.tar` with the images, the same files
+  as above, `IMAGES.txt` and `install.sh`. On the server: `tar -xf <file>`, `cd <folder>`, `sh install.sh`. The
+  script loads the images and runs `start.sh`; nothing is pulled or built. You
   choose whether the real passwords travel in the release; without them the script
   stops until every `__FILL_IN__` is replaced. A service built from source must have
   been deployed once, so there is a tested image to ship. Each release leaves its
@@ -249,10 +251,12 @@ Windows). Set `DOCKER_HOST` to point it somewhere else.
 - **Run once** (Settings of a service): commands that must happen exactly once per
   server, such as seeding a database or adding a provisioner to step-ca. Each runs in
   a container of its own with the service's image, variables and storage, before the
-  service starts or after it is up. When it succeeds it leaves a marker in the
-  `quay-once` volume, so later deploys and the production installer skip it. A task
-  that fails leaves no marker and runs again next time. To run one again on purpose,
-  rename it. The image needs a shell.
+  service starts or after it is up. What is done is remembered in the `quay-once` volume
+  and skipped later, and is forgotten when the data is deleted. A task that fails runs
+  again next time. To run one again on purpose, rename it. In an export each task is a
+  small file in `setup/` that `start.sh` runs, so the compose file stays clean; a password
+  is never written there, only the name of the variable that holds it. The image needs a
+  shell.
 
 Write `${{postgres.POSTGRES_PASSWORD}}` in a variable to reuse another service's
 value; it is resolved when the file is generated.
